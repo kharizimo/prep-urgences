@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------
+# API Prep Urgences - configuration Apache
+# ---------------------------------------------------------------
+#   1. Ne pas lister le contenu du dossier.
+#   2. Rendre l'en-tete Authorization visible par PHP : Apache/CGI
+#      le retire parfois de $_SERVER, ce qui ferait echouer toutes
+#      les routes protegees (401 alors qu'un jeton est bien envoye).
+#   3. Interdire l'acces web aux secrets et journaux.
+# ---------------------------------------------------------------
+
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Reexpose Authorization sous le nom attendu par auth.php
+    # (auth.php lit aussi REDIRECT_HTTP_AUTHORIZATION en secours).
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+
+# config.ini contient les identifiants MySQL ; api.log peut contenir
+# des codes OTP en mode developpement. Aucun des deux ne doit etre
+# telechargeable depuis le navigateur.
+<FilesMatch "^(config\.ini|api\.log|.*\.sql)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

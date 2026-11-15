@@ -1,0 +1,19 @@
+Options +FollowSymLinks
+
+RewriteEngine On
+  RewriteBase /
+
+  # /api/ n'est PAS une route du SPA : ne jamais la renvoyer vers
+  # index.html. Un fichier API absent doit produire un vrai 404,
+  # sinon le navigateur recoit du HTML en 200 et l'erreur reelle
+  # (API non deployee, mauvais chemin) devient illisible.
+  RewriteRule ^api(/|$) - [L]
+
+  # Ne pas rediriger si la ressource demandée est un fichier existant (images, CSS, JS, etc.)
+  RewriteCond %{REQUEST_FILENAME} !-f
+
+  # Ne pas rediriger si la ressource demandée est un dossier existant
+  RewriteCond %{REQUEST_FILENAME} !-d
+
+  # Rediriger toutes les autres requêtes vers index.html
+  RewriteRule ^ index.html [L]
