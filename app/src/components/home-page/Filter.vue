@@ -14,15 +14,20 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { db } from '../../db'
 import { useStore } from '../../store'
-import { latestValidEvaluations } from '../../consolidation'
+import { useCurrentEvaluations } from '../../consolidation'
+import { useRefreshOnPull } from '../../refreshOnPull'
 
 const store = useStore()
 const evaluations = ref([])
 const loaded = ref(false)
 
+// Ref computed des évaluations courantes pour l'axe sélectionné.
+const axeEvaluations = useCurrentEvaluations(evaluations, evaluation =>
+  !store.STATES.axe || evaluation.axe === store.STATES.axe
+)
+
 const evaluatedProvinces = computed(() => new Set(
-  latestValidEvaluations(evaluations.value)
-    .filter(evaluation => !store.STATES.axe || evaluation.axe === store.STATES.axe)
+  axeEvaluations.value
     .map(evaluation => String(evaluation.province ?? '').trim())
     .filter(Boolean)
 ))
@@ -46,12 +51,15 @@ watch([provinces, loaded], ([availableProvinces, isLoaded]) => {
   }
 }, { immediate: true })
 
-onMounted(async () => {
+const load = async () => {
   // Sélection par défaut : « Niveau Central » (première option du filtre).
   if (!store.STATES.province) {
     store.STATES.province = 'Niveau Central'
   }
   evaluations.value = await db.evaluations.toArray()
   loaded.value = true
-})
+}
+
+onMounted(load)
+useRefreshOnPull(load)
 </script>

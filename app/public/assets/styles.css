@@ -1142,8 +1142,47 @@ main .card-body {
   margin-bottom: 1rem;
 }
 
+.evaluation-filters-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  justify-content: space-between;
+}
+
+.evaluation-filters-footer small {
+  flex: 1 1 320px;
+}
+
+.evaluations-current-check {
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.evaluations-current-check .form-check-label {
+  color: #344054;
+  font-size: .88rem;
+  font-weight: bold;
+}
+
 .evaluations-search {
   max-width: 320px;
+}
+
+.evaluation-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.evaluation-form .modal-body {
+  overflow-y: auto;
+}
+
+.evaluation-form-footer {
+  flex-wrap: wrap;
+  gap: .5rem;
 }
 
 .evaluations-search .input-group-text {
@@ -1506,6 +1545,16 @@ main .card-body {
   .evaluations-toolbar {
     align-items: stretch;
     display: grid;
+  }
+
+  .evaluation-filters-footer {
+    align-items: stretch;
+    display: grid;
+    justify-content: stretch;
+  }
+
+  .evaluations-current-check {
+    white-space: normal;
   }
 
   .evaluation-kpis {

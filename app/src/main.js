@@ -3,8 +3,8 @@ import { router } from './route.js'
 import { createPinia } from 'pinia'
 
 import App from './App.vue'
-import { boot, backgroundSync, startReferenceLoad } from './boot'
-import { syncInterval } from './sync'
+import { boot, startReferenceLoad, initialPull, runSyncCycle } from './boot'
+import { startSyncScheduler } from './sync'
 import { useStore } from './store'
 
 // ---------------------------------------------------------------
@@ -13,7 +13,11 @@ import { useStore } from './store'
 //   A. chargement local  : 1. hiérarchie sanitaire (seed.json)
 //                          → 2. menaces + évaluations
 //   3. lancement de l'application (montage Vue)
-//   4. synchronisation d'arrière-plan (push + pull), sans bloquer l'UI
+//   4. NIVEAU 1 : pull initial (PULL UNIQUEMENT), attendu avant la
+//      libération du préchargeur — l'app n'est fonctionnelle qu'ensuite.
+//   5. NIVEAU 2 : cycle push + pull toutes les 120 s, démarré une fois
+//      l'application fonctionnelle (ordonnanceur reprogrammé après chaque
+//      cycle, donc 120 s après un échec/timeout).
 // ---------------------------------------------------------------
 const releasePreloader = () => {
   if (typeof window.releasePreloader === 'function') window.releasePreloader()
@@ -49,6 +53,15 @@ const start = async () => {
     console.error('[router] navigation initiale échouée :', err)
   }
   await nextTick()
+
+  // NIVEAU 1 — pull initial : PULL UNIQUEMENT, attendu avant de libérer le
+  // préchargeur (l'« attente de chargement des données » est prévu à cet effet).
+  try {
+    await initialPull()
+  } catch (err) {
+    console.error(`[sync] pull initial : ${err}`)
+  }
+
   requestAnimationFrame(() => requestAnimationFrame(() => {
     releasePreloader()
     // Détails lourds (aires + ESS) : après le premier rendu, pour ne pas
@@ -56,22 +69,24 @@ const start = async () => {
     setTimeout(startReferenceLoad, 1000)
   }))
 
+  // NIVEAU 2 — application fonctionnelle : cycle push/pull toutes les 120 s.
+  // Démarré AVANT la vérification de session : si `auth/me` bloque, la
+  // synchronisation ne doit pas attendre indéfiniment pour démarrer.
+  // L'ordonnanceur reprogramme le cycle suivant APRÈS la fin du courant :
+  // après un timeout de 45 s (connexion instable), on attend bien 120 s
+  // avant la prochaine tentative. runSyncCycle() tient l'état du bouton du
+  // footer à jour : la synchro automatique est visible pendant le processus.
+  startSyncScheduler(() => runSyncCycle())
+
   // La session locale n'est qu'un cache d'affichage : on demande au
   // serveur de confirmer que le jeton est toujours valable (mot de
   // passe changé, compte bloqué, session révoquée depuis un autre
   // poste). Un refus ferme la session ; la garde de routes renvoie
   // alors l'utilisateur vers /login.
-  const sessionResult = await store.refreshSession().catch(err => {
+  await store.refreshSession().catch(err => {
     console.error('[auth] vérification de session échouée :', err)
     return { ok: false }
   })
-
-  // Ne pas lancer le push massif des fixtures depuis l'écran de connexion :
-  // il peut monopoliser PHP et retarder la requête d'authentification.
-  if (sessionResult.ok) backgroundSync()
-  setInterval(() => {
-    if (store.isLoggedIn) backgroundSync()
-  }, syncInterval())
 }
 
 start()

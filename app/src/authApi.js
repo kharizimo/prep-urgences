@@ -26,7 +26,7 @@
 //   donc distingue d'un refus (401/403) et remonte un message explicite
 //   plutot qu'un « identifiants incorrects » trompeur.
 // ---------------------------------------------------------------
-import { syncApiUrl } from './sync'
+import { syncApiUrl, syncTimeout } from './sync'
 
 const TOKEN_KEY = 'prep-urgences.token'
 
@@ -72,34 +72,47 @@ export const call = async (c, action, { method = 'POST', body, auth = true, quer
   const token = auth ? getToken() : null
   if (token) headers.Authorization = `Bearer ${token}`
 
-  let response
+  // Même borne de temps que la synchronisation : sans cela un `auth/me`
+  // bloqué (serveur injoignable, PHP occupé) peut empêcher le démarrage de
+  // l'application — et donc de l'ordonnanceur — pendant plusieurs minutes.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), syncTimeout())
   try {
-    response = await fetch(url.toString(), {
+    const response = await fetch(url.toString(), {
       method,
       headers,
+      signal: controller.signal,
       ...(method === 'POST' ? { body: JSON.stringify(body || {}) } : {})
     })
+
+    let json
+    try {
+      json = await response.json()
+    } catch {
+      return { ok: false, error: `Réponse illisible du serveur (HTTP ${response.status}).` }
+    }
+
+    if (!json || json.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        code: json?.code,
+        error: json?.error || (response.status === 401 ? SESSION_EXPIRED : 'Le serveur a refusé la demande.')
+      }
+    }
+
+    return { ok: true, status: response.status, ...json }
   } catch (err) {
-    return { ok: false, error: NETWORK_ERROR, network: true }
-  }
-
-  let json
-  try {
-    json = await response.json()
-  } catch {
-    return { ok: false, error: `Réponse illisible du serveur (HTTP ${response.status}).` }
-  }
-
-  if (!json || json.ok !== true) {
     return {
       ok: false,
-      status: response.status,
-      code: json?.code,
-      error: json?.error || (response.status === 401 ? SESSION_EXPIRED : 'Le serveur a refusé la demande.')
+      error: controller.signal.aborted
+        ? `Serveur indisponible (timeout après ${Math.round(syncTimeout() / 1000)} s).`
+        : NETWORK_ERROR,
+      network: true
     }
+  } finally {
+    clearTimeout(timer)
   }
-
-  return { ok: true, status: response.status, ...json }
 }
 
 // ---------------------------------------------------------------

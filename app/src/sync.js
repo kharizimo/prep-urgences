@@ -22,7 +22,15 @@
 //   Contract : les enregistrements restent dans IndexedDB ; seul
 //   sync_status change. Les suppressions sont TOUJOURS logiques (deleted=true)
 //   côté client, l'API les confirme => deleted=false + sync_status='synced'.
+//
+//   PILOTAGE (deux niveaux) :
+//     1. Au lancement/rechargement : PULL UNIQUEMENT, attendu avant que
+//        l'interface soit fonctionnelle (voir boot.js#initialPull).
+//     2. Ensuite : un cycle push+pull toutes les 120 s (voir startSyncScheduler).
+//     Chaque requête est abandonnée après 45 s si la connexion est instable,
+//     puis le prochain cycle est reprogrammé 120 s plus tard.
 // ---------------------------------------------------------------
+import { ref } from 'vue'
 import { db, SYNC_ONLY } from './db'
 
 // Le lien de synchronisation provient de l'objet `sync` déclaré dans index.html
@@ -34,9 +42,101 @@ export const syncApiUrl = () => {
   return configured || '/api/'
 }
 
-// Intervalle (ms) de synchronisation en arrière-plan ; déclaré dans index.html
-// (sync.interval), défaut 30 s.
-export const syncInterval = () => (syncConfig && syncConfig.interval) || 30000
+// Intervalle (ms) entre deux cycles push/pull une fois l'application active ;
+// déclaré dans index.html (sync.interval), défaut 120 s.
+export const syncInterval = () => (syncConfig && syncConfig.interval) || 120000
+
+// Délai maximum (ms) accordé à UNE requête réseau. Au-delà, on abandonne
+// (AbortController) : déclaré dans index.html (sync.timeout), défaut 45 s.
+export const syncTimeout = () => (syncConfig && syncConfig.timeout) || 45000
+
+// ---------------------------------------------------------------
+// REQUÊTES BORNÉES DANS LE TEMPS
+// Le timer couvre la totalité de l'échange (connexion + lecture du corps) :
+// un serveur qui envoie lentement son JSON ne peut pas bloquer indéfiniment.
+// ---------------------------------------------------------------
+class SyncTimeoutError extends Error {
+    constructor (ms) {
+        super(`timeout après ${Math.round(ms / 1000)} s (connexion instable)`)
+        this.name = 'SyncTimeoutError'
+        this.timeout = true
+    }
+}
+
+export const isSyncTimeout = err => err instanceof SyncTimeoutError || err?.timeout === true
+
+const fetchJson = async (url, options = {}, timeoutMs = syncTimeout()) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+        const res = await fetch(url, { ...options, signal: controller.signal })
+        if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+        const text = await res.text()
+        try { return JSON.parse(text) } catch { throw new Error('réponse hors contrat (non-JSON)') }
+    } catch (err) {
+        if (controller.signal.aborted) throw new SyncTimeoutError(timeoutMs)
+        throw err
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+// ---------------------------------------------------------------
+// DERNIER PUSH RÉUSSI — horodatage UTC (ISO) persisté dans localStorage.
+// Mis à jour UNIQUEMENT quand l'API confirme un push ayant réellement
+// transmis des données ; un simple contrôle « rien à envoyer » ne compte pas.
+// ---------------------------------------------------------------
+const LAST_PUSH_KEY = 'prep-urgences.lastSuccessfulPush'
+
+const readLastPush = () => {
+    try { return localStorage.getItem(LAST_PUSH_KEY) || null } catch { return null }
+}
+
+// Ref réactive : l'horodatage se met à jour dès qu'un push automatique réussit.
+export const lastSuccessfulPush = ref(readLastPush())
+export const getLastSuccessfulPush = () => lastSuccessfulPush.value
+
+const recordSuccessfulPush = () => {
+    const iso = new Date().toISOString()
+    lastSuccessfulPush.value = iso
+    try { localStorage.setItem(LAST_PUSH_KEY, iso) } catch { /* non bloquant */ }
+}
+
+// ---------------------------------------------------------------
+// SIGNAL DE RAFAÎCHISSEMENT APRÈS PULL
+//   Seuls les écrans qui le consomment (dashboard + liste des
+//   évaluations) se rechargent instantanément quand le pull a réellement
+//   écrit des lignes en IndexedDB. Les autres pages continuent de lire
+//   leurs données au montage (cf. RouterView keyé par route.path).
+// ---------------------------------------------------------------
+export const dataRevision = ref(0)
+export const lastPull = ref({ at: null, applied: {} })
+
+// ---------------------------------------------------------------
+// ORDONNANCEUR — cycles push/pull récurrents (niveau 2).
+// Le prochain cycle est programmé APRÈS la fin du cycle courant : en cas
+// d'échec ou de timeout, on patiente donc bien 120 s avant la tentative
+// suivante, conformément au cahier des charges.
+// ---------------------------------------------------------------
+let schedulerTimer = null
+let schedulerActive = false
+
+export const startSyncScheduler = (run, intervalMs = syncInterval()) => {
+    if (schedulerActive) return
+    schedulerActive = true
+    const tick = async () => {
+        if (!schedulerActive) return
+        try { await run() } catch (err) { console.error('[sync] cycle échoué :', err) }
+        if (schedulerActive) schedulerTimer = setTimeout(tick, intervalMs)
+    }
+    schedulerTimer = setTimeout(tick, intervalMs)
+}
+
+export const stopSyncScheduler = () => {
+    schedulerActive = false
+    if (schedulerTimer) clearTimeout(schedulerTimer)
+    schedulerTimer = null
+}
 
 // ---------------------------------------------------------------
 // PURGE SERVEUR — vidage physique des tables d'évaluation.
@@ -60,21 +160,14 @@ const writePendingPurge = scope => {
 
 export const purgeServer = async scope => {
   const action = scope === 'base' ? 'purge' : 'purge_evaluations'
-  let res
+  let json
   try {
-    res = await fetch(`${syncApiUrl()}index.php?c=admin&action=${action}`, {
+    json = await fetchJson(`${syncApiUrl()}index.php?c=admin&action=${action}`, {
       method: 'POST',
       headers: { Accept: 'application/json' }
     })
   } catch (err) {
-    return { ok: false, error: `réseau indisponible : ${err}` }
-  }
-  if (!res.ok) return { ok: false, error: `HTTP ${res.status} ${res.statusText}` }
-
-  const text = await res.text()
-  let json
-  try { json = JSON.parse(text) } catch {
-    return { ok: false, error: 'réponse non-JSON (dossier /api/ non déployé ?)' }
+    return { ok: false, error: err.message }
   }
   if (!json || json.ok !== true) return { ok: false, error: json?.error || 'purge serveur refusée' }
   return { ok: true, purged: json.purged || {} }
@@ -104,6 +197,15 @@ export const AUDIT_TABLES = [
 // pour permettre la synchronisation entre différents terminaux/navigateurs.
 // Ordre : parents avant enfants (hiérarchie sanitaire puis référentiel puis évaluations).
 export const REFERENCE_PULL = ['provinces', 'zones_sante', 'aires_sante', 'ess', 'menaces', 'piliers', 'exigences', 'evaluations', 'evaluation_piliers', 'evaluation_exigences']
+
+// Tables à NE PAS rapatrier tant qu'une purge serveur est en attente : les
+// réimporter annulerait la suppression demandée. Le reste continue de se
+// synchroniser normalement (contrairement à l'ancien blocage total).
+export const purgeExcludedTables = scope => {
+  if (scope === 'base') return new Set(REFERENCE_PULL)
+  if (scope === 'evaluations') return new Set(['evaluations', 'evaluation_piliers', 'evaluation_exigences'])
+  return new Set()
+}
 
 // Collecte TOUT ce qui est à transmettre, table par table.
 export const collectPending = async () => {
@@ -140,36 +242,76 @@ export const markSynced = async (table, ids, sentRows = []) => {
   if (changes.length) await db.table(table).bulkUpdate(changes)
 }
 
-// Envoie le paquet complet vers l'API. Retourne { ok, error?, confirmed? }.
+// Découpage des envois : un push complet pèserait ~9 Mo (22 865 ESS + aires
+// + exigences). Un seul POST dépasserait le post_max_size PHP (souvent 8 Mo)
+// et le timeout de 45 s. On envoie donc des lots de 500 lignes MAX ou 512 Ko
+// MAX, chacun avec son propre délai d'attente et sa propre confirmation.
+const PUSH_MAX_ROWS = 500
+const PUSH_MAX_BYTES = 512 * 1024
+
+const splitRows = rows => {
+  const chunks = []
+  let current = []
+  let bytes = 0
+  for (const row of rows) {
+    const size = JSON.stringify(row).length
+    if (current.length && (bytes + size > PUSH_MAX_BYTES || current.length >= PUSH_MAX_ROWS)) {
+      chunks.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(row)
+    bytes += size
+  }
+  if (current.length) chunks.push(current)
+  return chunks
+}
+
+// Envoie les attentes PAR LOTS et retourne { ok, sent, error?, timeout?, unconfirmed? }.
+// `sent` garde la forme { count, <table>: [ids…] } attendue par Remote.vue.
 export const push = async () => {
   const payload = await collectPending()
   const hasData = Object.values(payload).some(list => list.length)
   if (!hasData) return { ok: true, sent: 0 }
 
   const url = `${syncApiUrl()}index.php?c=sync&action=push`
-  let res
-  try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-  } catch (err) {
-    return { ok: false, sent: 0, error: `réseau indisponible : ${err}` }
-  }
-  if (!res.ok) return { ok: false, sent: 0, error: `HTTP ${res.status} ${res.statusText}` }
+  const confirmed = {}
+  let count = 0
 
-  let json
-  try { json = await res.json() } catch { return { ok: false, sent: 0, error: 'réponse hors contrat (non-JSON)' } }
-  if (!json || json.ok !== true) return { ok: false, sent: 0, error: json?.error || 'l\u2019API a refusé le paquet' }
-
-  const confirmed = json.confirmed || {}
   for (const name of Object.keys(payload)) {
-    const ids = confirmed[name]
-    if (Array.isArray(ids) && ids.length) await markSynced(name, ids, payload[name])
+    for (const rows of splitRows(payload[name])) {
+      let json
+      try {
+        json = await fetchJson(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ [name]: rows })
+        })
+      } catch (err) {
+        return { ok: false, sent: { count, ...confirmed }, timeout: isSyncTimeout(err), error: err.message }
+      }
+      if (!json || json.ok !== true) {
+        return { ok: false, sent: { count, ...confirmed }, error: json?.error || 'l\u2019API a refusé le paquet' }
+      }
+
+      // Chaque lot confirmé est une réussite : on mémorise l'horodatage et on
+      // marque ses lignes immédiatement, même si un lot suivant échoue.
+      recordSuccessfulPush()
+      const ids = Array.isArray(json.confirmed?.[name]) ? json.confirmed[name] : []
+      if (ids.length) {
+        confirmed[name] = [...(confirmed[name] || []), ...ids]
+        await markSynced(name, ids, rows)
+      }
+      count += rows.length
+    }
   }
 
-  return { ok: true, sent: { count: Object.values(payload).reduce((n, l) => n + l.length, 0), ...confirmed } }
+  const confirmedCount = Object.values(confirmed).reduce((n, ids) => n + ids.length, 0)
+  // Un écart signifie que le serveur a écarté des lignes (id manquant, INSERT
+  // refusé) : on le signale au lieu de laisser la synchro paraître réussie.
+  const result = { ok: true, sent: { count, ...confirmed } }
+  if (confirmedCount < count) result.unconfirmed = count - confirmedCount
+  return result
 }
 
 // Déclenche une synchronisation ponctuelle ; relève silencieusement les erreurs
@@ -269,24 +411,40 @@ const sameBusinessData = (a, b) => {
   return true
 }
 
-export const pull = async () => {
-  const url = `${syncApiUrl()}index.php?c=sync&action=pull`
-  let res
-  try {
-    res = await fetch(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
-  } catch (err) {
-    return { ok: false, error: `réseau indisponible : ${err}` }
-  }
-  if (!res.ok) return { ok: false, error: `HTTP ${res.status} ${res.statusText}` }
+// Horodatages comparables : MySQL renvoie parfois '2026-11-18 12:00:00'
+// (espace, sans Z) alors que le client écrit '…T12:00:00Z'. Une comparaison
+// de chaînes déclarerait alors la ligne locale toujours plus récente et la
+// remettrait en attente à chaque pull (boucle de repush infinie).
+const timestampValue = value => {
+  if (value == null || value === '') return 0
+  let text = String(value).trim().replace(' ', 'T')
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) text += 'Z'
+  const time = Date.parse(text)
+  return Number.isNaN(time) ? 0 : time
+}
 
+// `excludeTables` : tables laissées de côté tant qu'une purge serveur est en
+// attente (voir purgeExcludedTables). Le pull des autres tables continue.
+export const pull = async ({ excludeTables } = {}) => {
+  const url = `${syncApiUrl()}index.php?c=sync&action=pull`
   let json
-  try { json = await res.json() } catch { return { ok: false, error: 'réponse hors contrat (non-JSON)' } }
+  try {
+    json = await fetchJson(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+  } catch (err) {
+    return { ok: false, timeout: isSyncTimeout(err), error: err.message }
+  }
   if (!json || json.ok !== true) return { ok: false, error: json?.error || 'l\u2019API a refusé le pull' }
 
+  const excluded = excludeTables || new Set()
   const applied = {}
   for (const table of REFERENCE_PULL) {
+    if (excluded.has(table)) { applied[table] = 0; continue }
     const rows = (json.data && json.data[table]) || []
-    if (!Array.isArray(rows)) { applied[table] = 0; continue }
+    if (!Array.isArray(rows)) {
+      console.warn(`[sync] pull : table « ${table} » absente ou invalide dans la réponse`)
+      applied[table] = 0
+      continue
+    }
 
     const pendingRows = await db.table(table)
       .filter(r => r.sync_status === 'pending_insert' || r.sync_status === 'pending_update')
@@ -326,8 +484,8 @@ export const pull = async () => {
       const deletedChanged = serverDeleted !== localDeleted
       if (!dataChanged && !deletedChanged) continue
 
-      const serverUpdateAt = String(row.update_at ?? '')
-      const localUpdateAt = String(local.update_at ?? '')
+      const serverUpdateAt = timestampValue(row.update_at)
+      const localUpdateAt = timestampValue(local.update_at)
 
       // Serveur plus récent (ou horodatages absents/égaux) : il fait foi.
       if (serverUpdateAt >= localUpdateAt) {
@@ -348,6 +506,12 @@ export const pull = async () => {
       })))
     }
     applied[table] = writes.length
+  }
+
+  // Un pull sans aucune écriture ne doit pas provoquer de rechargement.
+  if (Object.values(applied).some(count => count > 0)) {
+    dataRevision.value++
+    lastPull.value = { at: new Date().toISOString(), applied: { ...applied } }
   }
 
   return { ok: true, applied }

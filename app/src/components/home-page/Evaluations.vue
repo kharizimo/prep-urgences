@@ -63,22 +63,22 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { db } from '../../db'
 import { useStore } from '../../store'
-import { latestValidEvaluations } from '../../consolidation'
+import { useCurrentEvaluations } from '../../consolidation'
+import { useRefreshOnPull } from '../../refreshOnPull'
 
 const store = useStore()
 const evaluations = ref([])
 
-const filteredEvaluations = computed(() => latestValidEvaluations(evaluations.value).filter(evaluation => {
-  const matchesProvince = !store.STATES.province || evaluation.province === store.STATES.province
-  const matchesAxe = !store.STATES.axe || evaluation.axe === store.STATES.axe
-  const matchesThreat = !store.STATES.menace_id ||
-    String(evaluation.menace_id) === String(store.STATES.menace_id)
-
-  return matchesProvince && matchesAxe && matchesThreat
-}))
+// Ref computed : seules les évaluations courantes sont affichées,
+// puis on applique les filtres province / axe / menace.
+const filteredEvaluations = useCurrentEvaluations(evaluations, evaluation =>
+  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
+  (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
+)
 
 const scoreClass = score => {
   const value = Number(score) || 0
@@ -87,7 +87,10 @@ const scoreClass = score => {
   return 'status-good'
 }
 
-onMounted(async () => {
+const load = async () => {
   evaluations.value = await db.evaluations.toArray()
-})
+}
+
+onMounted(load)
+useRefreshOnPull(load)
 </script>

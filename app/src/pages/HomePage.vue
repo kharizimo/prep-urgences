@@ -1,4 +1,5 @@
 <script setup>
+import CarteRDC from '../components/home-page/CarteRDC.vue';
 import Evaluations from '../components/home-page/Evaluations.vue';
 import Evolution from '../components/home-page/Evolution.vue';
 import Filter from '../components/home-page/Filter.vue';
@@ -20,6 +21,12 @@ import Sidebar from '../components/home-page/Sidebar.vue';
               <div class="col-12"><NiveauPrep/></div>
               <div class="col-12"><Evolution class="d-none"/></div>
             </div>
+          </div>
+        </section>
+
+        <section class="row g-3 mb-4">
+          <div class="col-12">
+            <CarteRDC/>
           </div>
         </section>
 

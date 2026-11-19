@@ -41,21 +41,21 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { db } from '../../db'
 import { useStore } from '../../store'
-import { latestValidEvaluations } from '../../consolidation'
+import { useCurrentEvaluations } from '../../consolidation'
+import { useRefreshOnPull } from '../../refreshOnPull'
 
 const store = useStore()
 const evaluations = ref([])
 const selectedLevel = ref(store.CONSTANTES.niveau[0] || '')
 const levels = computed(() => store.CONSTANTES.niveau)
 
-const matchingEvaluations = computed(() => latestValidEvaluations(evaluations.value).filter(evaluation => {
-  const matchesProvince = !store.STATES.province || evaluation.province === store.STATES.province
-  const matchesAxe = !store.STATES.axe || evaluation.axe === store.STATES.axe
-  const matchesMenace = !store.STATES.menace_id ||
-    String(evaluation.menace_id) === String(store.STATES.menace_id)
-
-  return matchesProvince && matchesAxe && matchesMenace
-}))
+// Ref computed : une seule évaluation courante par identité territoriale,
+// puis filtrage selon la sélection courante.
+const matchingEvaluations = useCurrentEvaluations(evaluations, evaluation =>
+  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
+  (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
+)
 
 const scoreForLevel = level => {
   const scores = matchingEvaluations.value
@@ -86,9 +86,12 @@ watch(levels, currentLevels => {
   }
 }, { immediate: true })
 
-onMounted(async () => {
+const load = async () => {
   evaluations.value = await db.evaluations.toArray()
-})
+}
+
+onMounted(load)
+useRefreshOnPull(load)
 </script>
 
 <style scoped>

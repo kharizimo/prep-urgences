@@ -15,7 +15,8 @@
     mode: 'offline',
     url_offline: 'http://localhost/www/digi-maturity/prep-urgences/api/',
     url_online: 'https://prep-sante.api.digi-maturity.com/',
-    interval: 30000, // 30 secondes
+    interval: 120000, // 120 secondes — cycle push/pull une fois l'application fonctionnelle
+    timeout: 45000,   // 45 secondes — abandon d'une requête si la connexion est instable
     url: function() {
       return this.mode === 'online' ? this.url_online : this.url_offline;
     }

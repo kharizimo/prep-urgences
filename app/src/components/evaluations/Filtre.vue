@@ -36,6 +36,23 @@
           </div>
         </div>
       </div>
+      <div class="card-footer evaluation-filters-footer">
+        <div class="form-check evaluations-current-check">
+          <input
+            id="evaluationCurrentOnly"
+            class="form-check-input"
+            type="checkbox"
+            :checked="currentOnly"
+            @change="emit('update:currentOnly', $event.target.checked)"
+          >
+          <label class="form-check-label" for="evaluationCurrentOnly">
+            Évaluations courantes uniquement
+          </label>
+        </div>
+        <small class="text-secondary">
+          N'afficher que la version validée la plus récente pour chaque axe, menace, province, niveau et entité.
+        </small>
+      </div>
     </section>
 </template>
 
@@ -60,9 +77,13 @@ const props = defineProps({
   provinceFilter: {
     type: String,
     default: ''
+  },
+  currentOnly: {
+    type: Boolean,
+    default: false
   }
 })
-const emit = defineEmits(['update:menaceFilter', 'update:provinceFilter'])
+const emit = defineEmits(['update:menaceFilter', 'update:provinceFilter', 'update:currentOnly'])
 
 const axes = ['Global', 'Hopitaux', 'Rapide']
 

@@ -30,20 +30,24 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { db } from '../../db'
 import { useStore } from '../../store'
-import { latestValidEvaluations } from '../../consolidation'
+import { useCurrentEvaluations } from '../../consolidation'
+import { useRefreshOnPull } from '../../refreshOnPull'
 
 const store = useStore()
 const evaluations = ref([])
 
-const threats = computed(() => {
-  const matchingEvaluations = latestValidEvaluations(evaluations.value).filter(evaluation => {
-    const matchesProvince = !store.STATES.province || evaluation.province === store.STATES.province
-    const matchesAxe = !store.STATES.axe || evaluation.axe === store.STATES.axe
-    return matchesProvince && matchesAxe && evaluation.menace_lib
-  })
+// Ref computed : ne conserve que les évaluations courantes, c'est-à-dire
+// la plus récemment validée pour chaque axe / menace / province / niveau /
+// entité, puis on applique les filtres de l'écran.
+const matchingEvaluations = useCurrentEvaluations(evaluations, evaluation =>
+  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
+  !!evaluation.menace_lib
+)
 
+const threats = computed(() => {
   const groupedThreats = new Map()
-  matchingEvaluations.forEach(evaluation => {
+  matchingEvaluations.value.forEach(evaluation => {
     const id = evaluation.menace_id || evaluation.menace_lib
     const threat = groupedThreats.get(id) || { id, name: evaluation.menace_lib, count: 0 }
     threat.count += 1
@@ -67,7 +71,10 @@ watch(threats, currentThreats => {
   }
 }, { immediate: true })
 
-onMounted(async () => {
+const load = async () => {
   evaluations.value = await db.evaluations.toArray()
-})
+}
+
+onMounted(load)
+useRefreshOnPull(load)
 </script>

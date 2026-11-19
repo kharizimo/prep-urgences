@@ -4,7 +4,6 @@ import { useRouter, useRoute } from 'vue-router';
 import Logo from '../components/Logo.vue';
 import { useStore } from '../store';
 import { clearResetFlow } from '../passwordReset';
-import { backgroundSync } from '../boot';
 
 const store = useStore();
 const router = useRouter();
@@ -32,7 +31,8 @@ const submit = async () => {
       error.value = result.error || 'Identifiants incorrects.';
       return;
     }
-    backgroundSync().catch(err => console.error('[sync] démarrage après connexion échoué :', err));
+    // La synchronisation est pilotée par main.js : pull initial au lancement,
+    // puis cycle push/pull toutes les 120 s une fois l'application active.
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
     router.push(redirect);
   } catch (err) {

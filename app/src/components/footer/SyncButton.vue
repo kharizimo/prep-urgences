@@ -2,18 +2,19 @@
 // ---------------------------------------------------------------
 // BOUTON — ÉTAT DE SYNCHRONISATION (footer)
 // ---------------------------------------------------------------
-//   Affiche l'état courant (à synchroniser / en cours / synchronisé /
-//   échec) et, au clic, déclenche IMMÉDIATEMENT un cycle complet
-//   (purge en attente + push + pull) via backgroundSync().
+//   L'état affiché est PARTAGÉ avec l'ordonnanceur (boot.js) : les cycles
+//   automatiques toutes les 120 s sont visibles sur le bouton exactement
+//   comme le déclenchement manuel au clic (spinner + « Synchro… »).
+//   La date/heure du dernier push réussi est persistée par sync.js.
 // ---------------------------------------------------------------
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { db } from '../../db'
-import { AUDIT_TABLES } from '../../sync'
-import { backgroundSync } from '../../boot'
+import { AUDIT_TABLES, getLastSuccessfulPush } from '../../sync'
+import { formatDateTimeLocal } from '../../datetime'
+import { runSyncCycle, syncStatus, syncError } from '../../boot'
 
-const state = ref('idle')       // idle|pending|syncing|synced|error
-const lastSyncAt = ref(null)    // heure locale du dernier succès
-const errorMsg = ref('')
+const pending = ref(false)
+const lastPushAt = computed(() => getLastSuccessfulPush())  // ISO UTC du dernier push réussi
 
 const hasPending = async () => {
   for (const table of AUDIT_TABLES) {
@@ -26,52 +27,24 @@ const hasPending = async () => {
   return false
 }
 
-const refresh = async () => {
-  if (state.value === 'syncing' || state.value === 'error') return
-  const pending = await hasPending()
-  if (pending) {
-    // De nouvelles écritures sont apparues depuis le dernier succès :
-    // on repasse en « Synchroniser » (le ✓ reste sinon trompeur).
-    state.value = 'pending'
-    return
-  }
-  if (state.value !== 'synced') state.value = 'idle'
-}
+const refreshPending = async () => { pending.value = await hasPending() }
 
-// Déclenche un cycle complet de synchronisation immédiatement au clic.
-const run = async () => {
-  if (state.value === 'syncing') return
-  state.value = 'syncing'
-  errorMsg.value = ''
-  try {
-    const res = await backgroundSync()
-    const steps = [res?.purge, res?.push, res?.pull].filter(Boolean)
-    // Un succès n'est affiché QUE si les trois étapes ont réussi. Auparavant
-    // un push réussi masquait un pull en échec (faux « Synchronisé ✓ »).
-    const failure = steps.find(step => step.ok === false)
-
-    if (failure) {
-      state.value = 'error'
-      errorMsg.value = String(failure.error || 'synchronisation incomplète')
-    } else {
-      state.value = 'synced'
-      lastSyncAt.value = new Date()
-      errorMsg.value = ''
-    }
-  } catch (err) {
-    state.value = 'error'
-    errorMsg.value = String(err)
-  } finally {
-    await refresh()
-  }
-}
-
-onMounted(async () => {
-  await refresh()
-  // Si des écritures sont en attente (hooks audit), on lance le cycle complet
-  // immédiatement au démarrage.
-  if (await hasPending()) run()
+// 'syncing' et 'error' priment toujours sur 'pending' : pendant un cycle
+// automatique, le bouton affiche le spinner et non « Synchroniser ».
+const state = computed(() => {
+  if (syncStatus.value === 'syncing' || syncStatus.value === 'error') return syncStatus.value
+  return pending.value ? 'pending' : syncStatus.value
 })
+const errorMsg = computed(() => syncError.value)
+
+// Clic = cycle immédiat. Si un cycle automatique est déjà en cours,
+// runSyncCycle() renvoie sa promesse : le clic ne le relance pas.
+const run = () => runSyncCycle()
+
+onMounted(refreshPending)
+// À chaque changement d'état (donc à la fin de chaque cycle automatique ou
+// manuel), on réévalue les écritures en attente.
+watch(syncStatus, refreshPending)
 
 const label = computed(() => ({
   idle: 'Synchronisé',
@@ -95,7 +68,7 @@ const color = computed(() => ({
     class="btn btn-sm sync-btn"
     :class="color"
     type="button"
-    :title="errorMsg || (lastSyncAt ? `Dernière synchronisation : ${lastSyncAt.toLocaleTimeString('fr-FR')}` : 'Déclencher une synchronisation manuelle')"
+    :title="errorMsg || (lastPushAt ? `Dernier push réussi : ${formatDateTimeLocal(lastPushAt)}` : 'Déclencher une synchronisation manuelle')"
     :disabled="state === 'syncing'"
     @click="run"
   >
@@ -104,8 +77,8 @@ const color = computed(() => ({
     <i v-else-if="state === 'error'" class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>
     <i v-else class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>
     {{ label }}
-    <small v-if="state === 'synced' && lastSyncAt" class="text-muted ms-1">
-      {{ lastSyncAt.toLocaleTimeString('fr-FR') }}
+    <small v-if="state === 'synced' && lastPushAt" class="text-muted ms-1">
+      {{ formatDateTimeLocal(lastPushAt) }}
     </small>
   </button>
 </template>

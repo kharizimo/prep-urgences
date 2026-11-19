@@ -38,24 +38,23 @@
 import { computed, onMounted, ref } from 'vue'
 import { db } from '../../db'
 import { useStore } from '../../store'
-import { latestValidEvaluations } from '../../consolidation'
+import { useCurrentEvaluations } from '../../consolidation'
+import { useRefreshOnPull } from '../../refreshOnPull'
 
 const store = useStore()
 const evaluations = ref([])
 const evaluationPillars = ref([])
 
-const filteredEvaluationIds = computed(() => new Set(
-  latestValidEvaluations(evaluations.value)
-    .filter(evaluation => {
-      const matchesProvince = !store.STATES.province || evaluation.province === store.STATES.province
-      const matchesAxe = !store.STATES.axe || evaluation.axe === store.STATES.axe
-      const matchesThreat = !store.STATES.menace_id ||
-        String(evaluation.menace_id) === String(store.STATES.menace_id)
+// Ref computed : évaluations courantes restreintes aux filtres de l'écran.
+const matchingEvaluations = useCurrentEvaluations(evaluations, evaluation =>
+  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
+  (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
+)
 
-      return matchesProvince && matchesAxe && matchesThreat
-    })
-    .map(evaluation => evaluation.id)
-))
+const filteredEvaluationIds = computed(() =>
+  new Set(matchingEvaluations.value.map(evaluation => evaluation.id))
+)
 
 const pillars = computed(() => {
   const groupedPillars = new Map()
@@ -95,12 +94,15 @@ const progressClass = score => {
   return 'bg-success'
 }
 
-onMounted(async () => {
+const load = async () => {
   const [evaluationRows, pillarRows] = await Promise.all([
     db.evaluations.toArray(),
     db.evaluation_piliers.toArray()
   ])
   evaluations.value = evaluationRows
   evaluationPillars.value = pillarRows
-})
+}
+
+onMounted(load)
+useRefreshOnPull(load)
 </script>

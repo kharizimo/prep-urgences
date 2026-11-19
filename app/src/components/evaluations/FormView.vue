@@ -1,12 +1,11 @@
 <template>
-  <div class="card mb-3">
-    <div class="card-header"><div class="card-title">Nouvelle Evaluation</div></div>
-    <div class="card-body">
+  <form class="evaluation-form" novalidate @submit.prevent="handleSubmit">
+    <div class="modal-body">
       <div class="row">
         <div class="col-md-4">
           <div class="form-group mb-3">
             <label class="form-label">Menace <span class="text-danger">*</span></label>
-            <select class="form-select" v-model="formData.menace" required :disabled="filteredMenaces.length === 0">
+            <select class="form-select" v-model="formData.menace" required autofocus :disabled="filteredMenaces.length === 0">
               <option disabled :value="{ id: '', lib: '' }">{{ filteredMenaces.length ? 'Sélectionner une menace' : 'Aucune menace pour cet axe' }}</option>
               <option v-for="menace in filteredMenaces" :key="menace.id" :value="{ id: menace.id, lib: menace.lib }">
                 {{ menace.lib }}
@@ -56,17 +55,22 @@
           <label class="form-label">Participants</label>
           <textarea class="form-control" rows="4" v-model="formData.participants" placeholder="Énumérer les noms des participants, un par ligne&#10;ex : Dr Jean Kalala&#10;Mme Marie Mwamba&#10;M. Paul Lukusa"></textarea>
         </div>
-        <div class="col-md-12 mb-3">
+        <div class="col-md-12 mb-0">
           <label class="form-label">Commentaires</label>
           <textarea class="form-control" v-model="formData.commentaires" placeholder="Commentaires généraux sur l'évaluation…"></textarea>
         </div>
       </div>
     </div>
-    <div class="card-footer d-flex justify-content-between align-items-center">
-      <small v-if="missingFields.length" class="text-danger">Champs requis manquants : {{ missingFields.join(', ') }}</small>
-      <button class="btn btn-primary" :disabled="!isFormValid" @click="handleSubmit">Enregistrer</button>
+    <div class="modal-footer evaluation-form-footer">
+      <small v-if="missingFields.length" class="text-danger me-auto">Champs requis manquants : {{ missingFields.join(', ') }}</small>
+      <span v-else class="me-auto"></span>
+      <button type="button" class="btn btn-light" :disabled="saving" @click="emit('cancel')">Annuler</button>
+      <button type="submit" class="btn btn-primary" :disabled="!isFormValid || saving">
+        <span v-if="saving" class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+        {{ saving ? 'Enregistrement…' : 'Enregistrer' }}
+      </button>
     </div>
-  </div>
+  </form>
 </template>
 
 <script setup>
@@ -79,6 +83,12 @@ import { syncNow } from '../../sync'
 
 const store = useStore()
 const router = useRouter()
+const emit = defineEmits(['cancel', 'created'])
+
+// Empêche un double envoi (double clic / double Entrée) : le formulaire
+// crée plusieurs dizaines de lignes dans IndexedDB, une seconde exécution
+// créerait une évaluation en doublon.
+const saving = ref(false)
 
 const sortByCode = (a, b) => (a.code || '').localeCompare(b.code || '', undefined, { numeric: true })
 
@@ -188,13 +198,15 @@ watch(filteredMenaces, () => {
 })
 
 const handleSubmit = async () => {
+  if (saving.value) return
+  const menace = selectedMenace.value
+  if (!isFormValid.value) {
+    alert(`Formulaire incomplet : renseigner ${missingFields.value.join(', ')}.`)
+    return
+  }
+
+  saving.value = true
   try {
-    const menace = selectedMenace.value
-    if (!isFormValid.value) {
-      alert(`Formulaire incomplet : renseigner ${missingFields.value.join(', ')}.`)
-      return
-    }
-    
     // 1. Préparation de l'évaluation
     // create_at / update_at / sync_status sont posés automatiquement
     // par les hooks d'audit de src/db.js.
@@ -283,7 +295,8 @@ const handleSubmit = async () => {
       // Non bloquant
     }
 
-    // 5. Redirection vers la vue d'évaluation
+    // 5. Fermeture de la modale + redirection vers la vue d'évaluation
+    emit('created', formData.value.id)
     router.push(`/evaluation/${formData.value.id}`)
 
   } catch (error) {
@@ -291,6 +304,8 @@ const handleSubmit = async () => {
     // invisible : l'utilisateur a l'impression que rien n'a été ajouté.
     console.error("Erreur lors de la sauvegarde :", error)
     alert(`Erreur lors de la sauvegarde : ${error.message}`)
+  } finally {
+    saving.value = false
   }
 }
 
