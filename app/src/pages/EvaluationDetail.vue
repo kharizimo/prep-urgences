@@ -11,10 +11,14 @@ import { formatDateLocal, localDateStamp } from '../datetime'
 import { useStore } from '../store'
 import { syncNow } from '../sync'
 import { hasCote, isExigenceTraitee } from '../completion'
+import { evaluationInScope } from '../scope'
+import { deleteEvaluationCascade } from '../evaluationDelete'
+import { t, tc, domainLabel } from '../i18n'
 
 const store = useStore()
 const canEdit = () => store.can('evaluation.edit')
 const canValidate = () => store.can('evaluation.validate')
+const canDelete = () => store.can('evaluation.delete')
 
 const route = useRoute()
 const router = useRouter()
@@ -22,11 +26,26 @@ const id = route.params.id
 
 const sortByCode = (a, b) => String(a.code ?? '').localeCompare(String(b.code ?? ''), 'fr', { numeric: true })
 
-const scoreStatus = score => score < 65 ? 'Insuffisant' : score <= 85 ? 'Partiel' : 'Préparé'
+// `crypto.randomUUID` n'existe pas sur une origine non sécurisée (IP du
+// réseau local) : repli sur un id généré (même règle que FormView).
+const uuid = () =>
+  globalThis.crypto?.randomUUID?.() ??
+  'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.floor(Math.random() * 16)
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+
+const scoreStatus = score => score < 65
+  ? t('scoreBand.insufficient')
+  : score <= 85 ? t('scoreBand.partial') : t('scoreBand.prepared')
 
 const data = ref({})
 const piliers = ref([])
 const exigences = ref([])
+const questions = ref([])
+const questionStatutOriginal = new Map()
+// État d'ouverture (local à l'écran) des tableaux de questions, par exigence.
+const openQuestions = ref({})
 const isRapide = computed(() => data.value.axe === 'Rapide')
 
 const sortedPiliers = computed(() => [...piliers.value].sort(sortByCode))
@@ -38,6 +57,24 @@ const exigencesByPilier = computed(() => {
   for (const group of Object.values(groups)) group.sort(sortByCode)
   return groups
 })
+
+// Questions de l'évaluation, regroupées par exigence évaluée (`evaluation_exigences.id`).
+const questionsByExigence = computed(() => {
+  const groups = {}
+  for (const question of questions.value) {
+    (groups[question.exigence_id] ??= []).push(question)
+  }
+  return groups
+})
+
+const questionsFor = exigenceId => questionsByExigence.value[exigenceId] || []
+const isQuestionsOpen = exigenceId => openQuestions.value[exigenceId] === true
+const toggleQuestions = exigenceId => {
+  openQuestions.value = {
+    ...openQuestions.value,
+    [exigenceId]: !openQuestions.value[exigenceId]
+  }
+}
 
 // Dictionnaire contenant les réponses : { [exigenceId]: { statut, preuve, ... } }
 const formData = ref({})
@@ -104,13 +141,16 @@ const updateScores = () => {
 // sur l'état réellement enregistré, jamais sur des réponses seulement
 // affichées à l'écran.
 const persistChanges = async () => {
+  if (!canEdit()) {
+    throw new Error(t('detail.error.editForbidden'))
+  }
   if (isValidated.value) {
-    throw new Error('Cette évaluation est validée et ne peut plus être modifiée')
+    throw new Error(t('detail.error.validatedLocked'))
   }
 
   const evaluationId = data.value.id || id
   if (!evaluationId) {
-    throw new Error('Identifiant de l’évaluation introuvable')
+    throw new Error(t('detail.error.missingId'))
   }
 
   const hasChanges = (original, edited) => [
@@ -144,26 +184,35 @@ const persistChanges = async () => {
       }
     })
 
+  // Scores d'origine AVANT recalcul : seuls les piliers réellement
+  // modifiés sont réécrits (évite de marquer toute l'évaluation
+  // 'pending_update' à chaque enregistrement).
+  const originalPilierScores = new Map(
+    piliers.value.map(pilier => [String(pilier.id), Number(pilier.score) || 0])
+  )
   updateScores()
+
+  const pilierUpdates = piliers.value
+    .map(pilier => ({ key: pilier.id, score: Number(pilier.score) || 0 }))
+    .filter(({ key, score }) => (originalPilierScores.get(String(key)) ?? 0) !== score)
+    .map(({ key, score }) => ({ key, changes: { score } }))
+
+  // Cases à cocher des questions : seules les valeurs réellement modifiées
+  // sont réécrites (comme pour les piliers).
+  const questionUpdates = questions.value
+    .filter(question => Boolean(question.statut) !== Boolean(questionStatutOriginal.get(question.id)))
+    .map(question => ({ key: question.id, changes: { statut: question.statut === true } }))
+
   const updatedEvaluations = await db.transaction(
     'rw',
-    [db.evaluations, db.evaluation_piliers, db.evaluation_exigences],
+    [db.evaluations, db.evaluation_piliers, db.evaluation_exigences, db.evaluation_questions],
     async () => {
       await db.evaluation_exigences.bulkUpdate(updates)
-      const plainPiliers = piliers.value.map(pilier => ({
-        id: pilier.id,
-        evaluation_id: pilier.evaluation_id,
-        pilier_id: pilier.pilier_id,
-        code: pilier.code,
-        lib: pilier.lib,
-        niveau: pilier.niveau ?? '',
-        score: Number(pilier.score) || 0,
-        create_at: pilier.create_at,
-        update_at: pilier.update_at,
-        sync_status: pilier.sync_status
-      }))
-      await db.evaluation_piliers.bulkPut(plainPiliers)
-      // update_at / sync_status sont mis à jour par les hooks d'audit de src/db.js
+      // bulkUpdate (et non bulkPut) : on ne réécrit QUE le score, sans
+      // ressusciter une éventuelle tombstone ni écraser les champs d'audit.
+      // update_at / sync_status sont posés par les hooks de src/db.js.
+      if (pilierUpdates.length) await db.evaluation_piliers.bulkUpdate(pilierUpdates)
+      if (questionUpdates.length) await db.evaluation_questions.bulkUpdate(questionUpdates)
       return db.evaluations.update(evaluationId, {
         score: Number(score.value),
         periode: data.value.periode,
@@ -174,93 +223,178 @@ const persistChanges = async () => {
   )
 
   if (updatedEvaluations !== 1) {
-    throw new Error('Aucune évaluation mise à jour')
+    throw new Error(t('detail.error.notUpdated'))
   }
 
   updates.forEach(({ key, changes }) => {
     const exigence = exigences.value.find(({ id }) => id === key)
     if (exigence) Object.assign(exigence, changes)
   })
+  questionUpdates.forEach(({ key, changes }) => {
+    questionStatutOriginal.set(key, changes.statut)
+  })
   data.value.score = Number(score.value)
 }
+
+// Charge les questions déjà enregistrées pour les exigences de l'évaluation.
+const loadEvaluationQuestions = async () => {
+  const evalExigenceIds = exigences.value.map(exigence => exigence.id).filter(Boolean)
+  if (!evalExigenceIds.length) {
+    questions.value = []
+    return
+  }
+  const rows = await db.evaluation_questions.where('exigence_id').anyOf(evalExigenceIds).toArray()
+  questions.value = rows
+    .filter(question => question.deleted !== true)
+    .map(question => ({
+      ...question,
+      statut: question.statut === true || question.statut === 1
+    }))
+}
+
+// Les évaluations créées avant l'ajout des questions n'en ont pas encore :
+// on complète à l'ouverture avec les questions de référence, sans écraser
+// les cases déjà cochées.
+const ensureEvaluationQuestions = async () => {
+  await loadEvaluationQuestions()
+
+  const refExigenceIds = [...new Set(
+    exigences.value.map(exigence => exigence.exigence_id).filter(Boolean)
+  )]
+  if (!refExigenceIds.length) return
+
+  const reference = (await db.questions.where('exigence_id').anyOf(refExigenceIds).toArray())
+    .filter(question => question.deleted !== true)
+  if (!reference.length) return
+
+  const refQuestionsByRefExigence = {}
+  for (const question of reference) {
+    (refQuestionsByRefExigence[question.exigence_id] ??= []).push(question)
+  }
+
+  const keyOf = question => `${question.exigence_id}|${question.lib ?? ''}`
+  const existing = new Set(questions.value.map(keyOf))
+  const missing = []
+
+  for (const evalExigence of exigences.value) {
+    const refQuestions = refQuestionsByRefExigence[evalExigence.exigence_id] || []
+    for (const question of refQuestions) {
+      const candidate = {
+        exigence_id: evalExigence.id,
+        lib: question.lib ?? ''
+      }
+      if (!existing.has(keyOf(candidate))) {
+        missing.push({
+          id: uuid(),
+          ...candidate,
+          statut: false
+        })
+      }
+    }
+  }
+
+  if (missing.length) {
+    await db.evaluation_questions.bulkAdd(missing)
+    await loadEvaluationQuestions()
+  }
+}
+
+// Le push part en arrière-plan : l'écriture locale est déjà faite et le
+// planificateur réessaiera. On ne fait pas attendre l'utilisateur jusqu'à
+// 45 s (voire plusieurs lots) sur une connexion instable.
+const triggerSync = () => { syncNow().catch(() => {}) }
 
 const save = async () => {
   try {
     await persistChanges()
-
-    try {
-      await syncNow()
-    } catch (e) {
-      // Non bloquant
-    }
-
-    alert('Évaluations enregistrées avec succès !')
+    triggerSync()
+    alert(t('detail.saveSuccess'))
     // Retour à la liste après confirmation : l'utilisateur ne reste pas
     // sur une page dont les données viennent d'être enregistrées.
     router.push('/evaluations')
   } catch (error) {
     console.error('Erreur lors de la sauvegarde :', error)
-    alert(`Erreur lors de l'enregistrement : ${error.message}`)
+    alert(t('detail.saveError', { message: error.message }))
   }
 }
 
 const validateEvaluation = async () => {
+  if (!canValidate()) {
+    alert(t('detail.error.validateForbidden'))
+    return
+  }
   if (isValidated.value) return
 
   // Toutes les exigences doivent être statuées (OUI, NON ou N/A) avant de
   // pouvoir valider l'évaluation.
   if (nonTraitees.value > 0) {
-    alert(`Impossible de valider : ${nonTraitees.value} exigence${nonTraitees.value > 1 ? 's' : ''} non statuée${nonTraitees.value > 1 ? 's' : ''}.`)
+    alert(tc('detail.validateBlocked', nonTraitees.value))
     return
   }
 
   try {
     // Enregistre les réponses courantes pour que la validation porte bien
     // sur des statuts persistés, et non sur l'affichage seul.
-    await persistChanges()
+    // Un validateur sans droit d'édition ne peut pas modifier les réponses :
+    // on ne réécrit rien dans ce cas.
+    if (canEdit()) await persistChanges()
 
     const evaluationId = data.value.id || id
     const updatedEvaluations = await db.evaluations.update(evaluationId, { etat: 'Valide' })
 
     if (updatedEvaluations !== 1) {
-      throw new Error('Aucune évaluation mise à jour')
+      throw new Error(t('detail.error.notUpdated'))
     }
 
     data.value.etat = 'Valide'
-    try {
-      await syncNow()
-    } catch (e) {
-      // Non bloquant
-    }
-    alert('Évaluation validée avec succès !')
+    triggerSync()
+    alert(t('detail.validateSuccess'))
   } catch (error) {
     console.error('Erreur lors de la validation :', error)
-    alert(`Erreur lors de la validation : ${error.message}`)
+    alert(t('detail.validateError', { message: error.message }))
   }
 }
 
-const reportFields = [
-  ['argument', 'Argument'],
-  ['preuve', 'Preuve / référence'],
-  ['commentaires', 'Commentaires'],
-  ['lacunes', 'Lacunes'],
-  ['actions', 'Points d\u2019action'],
-  ['responsables', 'Responsables'],
-  ['delai', 'Délai'],
-  ['ressources', 'Ressources'],
-  ['partenaires', 'Partenaires'],
-  ['observation', 'Observation']
-]
+const removeEvaluation = async () => {
+  if (!canDelete()) return
+  const label = [data.value.menace_lib, data.value.province, data.value.periode]
+    .filter(Boolean)
+    .join(' · ')
+  if (!window.confirm(t('detail.deleteConfirm', { name: label }))) return
+
+  try {
+    await deleteEvaluationCascade(data.value.id || id)
+    syncNow().catch(() => {})
+    alert(t('detail.deleteSuccess'))
+    router.replace('/evaluations')
+  } catch (error) {
+    console.error('Erreur lors de la suppression :', error)
+    alert(t('detail.deleteError', { message: error.message }))
+  }
+}
+
+const reportFields = computed(() => [
+  ['argument', t('detail.argument')],
+  ['preuve', t('detail.evidence')],
+  ['commentaires', t('detail.comments')],
+  ['lacunes', t('detail.gaps')],
+  ['actions', t('detail.actions')],
+  ['responsables', t('detail.responsible')],
+  ['delai', t('detail.deadline')],
+  ['ressources', t('detail.resources')],
+  ['partenaires', t('detail.partners')],
+  ['observation', t('detail.observation')]
+])
 
 const reportStatut = response => {
   if (!isRapide.value) {
-    if (response.statut === 'OUI' || response.statut === 'NON') return response.statut
-    if (response.statut === '') return 'N/A'
-    return '-'
+    if (response.statut === 'OUI' || response.statut === 'NON') return domainLabel('statut', response.statut)
+    if (response.statut === '') return domainLabel('statut', '')
+    return t('pdf.none')
   }
-  if (hasCote(response)) return response.cote === 5 ? 'OUI' : 'NON'
-  if (response.statut === '') return 'N/A'
-  return '-'
+  if (hasCote(response)) return domainLabel('statut', response.cote === 5 ? 'OUI' : 'NON')
+  if (response.statut === '') return domainLabel('statut', '')
+  return t('pdf.none')
 }
 
 const openReport = () => {
@@ -289,26 +423,26 @@ const openReport = () => {
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(16)
   doc.setTextColor(20)
-  doc.text('Rapport d\u2019évaluation de préparation', margin, y)
+  doc.text(t('pdf.title'), margin, y)
   y += 6
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(10)
   doc.setTextColor(110)
-  doc.text(`${text(data.value.menace_lib)} — édition du ${formatDateLocal(new Date())}`, margin, y)
+  doc.text(t('pdf.subtitle', { threat: text(data.value.menace_lib), date: formatDateLocal(new Date()) }), margin, y)
   doc.setTextColor(20)
   y += 8
 
   // Informations générales
   const metadata = [
-    ['Score global', `${globalScore}% (${scoreStatus(globalScore)})`],
-    ['Menace', data.value.menace_lib],
-    ['Province', data.value.province],
-    ['Niveau', data.value.niveau],
-    ['Entité', data.value.entite],
-    ['Axe d\u2019évaluation', data.value.axe],
-    ['Période', data.value.periode],
-    ['État', data.value.etat],
-    ['Participants', data.value.participants]
+    [t('pdf.globalScore'), `${globalScore}% (${scoreStatus(globalScore)})`],
+    [t('pdf.threat'), data.value.menace_lib],
+    [t('pdf.province'), data.value.province],
+    [t('pdf.level'), domainLabel('level', data.value.niveau)],
+    [t('pdf.entity'), data.value.entite],
+    [t('pdf.axis'), domainLabel('axe', data.value.axe)],
+    [t('pdf.period'), data.value.periode],
+    [t('pdf.state'), data.value.etat ? domainLabel('evaluationState', data.value.etat) : ''],
+    [t('pdf.participants'), data.value.participants]
   ].filter(([, value]) => value != null && String(value).trim() !== '')
 
   autoTable(doc, {
@@ -325,7 +459,7 @@ const openReport = () => {
   ensureSpace(20)
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(13)
-  doc.text('Scores par pilier', margin, y)
+  doc.text(t('pdf.pillarScores'), margin, y)
   y += 3
 
   const pilierRows = sortedPiliers.value.map(pilier => [
@@ -339,7 +473,7 @@ const openReport = () => {
     startY: y,
     margin: { left: margin, right: margin },
     theme: 'grid',
-    head: [['Code', 'Pilier', 'Score', 'Progression']],
+    head: [[t('pdf.code'), t('pdf.pillar'), t('pdf.score'), t('pdf.progression')]],
     body: pilierRows,
     styles: { fontSize: 9, cellPadding: 2, overflow: 'linebreak' },
     columnStyles: {
@@ -381,7 +515,7 @@ const openReport = () => {
 
     requirements.forEach(exigence => {
       const form = formData.value[exigence.id] || {}
-      const fields = reportFields
+      const fields = reportFields.value
         .filter(([key]) => form[key] != null && String(form[key]).trim() !== '')
         .map(([key, label]) => [label, String(form[key]).trim()])
 
@@ -400,9 +534,9 @@ const openReport = () => {
             cellData.cell.styles.fontStyle = 'bold'
             if (cellData.column.index === 1) {
               const statut = String(cellData.cell.raw ?? '').trim()
-              if (statut === 'OUI') cellData.cell.styles.textColor = [40, 167, 69]
-              else if (statut === 'NON') cellData.cell.styles.textColor = [220, 53, 69]
-              else if (statut === 'N/A') cellData.cell.styles.textColor = [128, 128, 128]
+              if (statut === domainLabel('statut', 'OUI')) cellData.cell.styles.textColor = [40, 167, 69]
+              else if (statut === domainLabel('statut', 'NON')) cellData.cell.styles.textColor = [220, 53, 69]
+              else if (statut === domainLabel('statut', '')) cellData.cell.styles.textColor = [128, 128, 128]
             }
           }
         }
@@ -418,7 +552,7 @@ const openReport = () => {
     ensureSpace(20)
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(13)
-    doc.text('Commentaires', margin, y)
+    doc.text(t('pdf.comments'), margin, y)
     y += 4
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(10)
@@ -429,12 +563,19 @@ const openReport = () => {
     doc.setTextColor(20)
   }
 
-  const safeName = text(data.value.menace_lib).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || 'evaluation'
-  doc.save(`Rapport_${safeName}_${localDateStamp(new Date())}.pdf`)
+  const safeName = text(data.value.menace_lib).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || t('pdf.fallback')
+  doc.save(`${t('pdf.filePrefix')}_${safeName}_${localDateStamp(new Date())}.pdf`)
 }
 
 onMounted(async () => {
-  data.value = await db.evaluations.get(id) || {}
+  const record = await db.evaluations.get(id)
+  // Une évaluation absente, supprimée (tombstone) ou hors du périmètre
+  // provincial de l'utilisateur ne doit pas être accessible par URL.
+  if (!record || record.deleted === true || !evaluationInScope(record, store.currentUser)) {
+    await router.replace('/evaluations')
+    return
+  }
+  data.value = record
   if (!data.value.axe && data.value.menace_id) {
     const menace = await db.menaces.get(data.value.menace_id)
     data.value.axe = menace?.axe || ''
@@ -446,7 +587,8 @@ onMounted(async () => {
   const pilierCodeById = Object.fromEntries(refPiliers.map(p => [p.id, p.code]))
   const exigenceCodeById = Object.fromEntries(refExigences.map(e => [e.id, e.code]))
 
-  piliers.value = await db.evaluation_piliers.where('evaluation_id').equals(id).toArray()
+  piliers.value = (await db.evaluation_piliers.where('evaluation_id').equals(id).toArray())
+    .filter(pilier => pilier.deleted !== true)
   piliers.value.forEach(pilier => {
     if (!pilier.code) pilier.code = pilierCodeById[pilier.pilier_id]
   })
@@ -457,7 +599,12 @@ onMounted(async () => {
     if (!exigence.code) exigence.code = exigenceCodeById[exigence.exigence_id]
     exigence.code = String(exigence.code ?? '').replace(/^E([0-9])$/, 'E0$1')
   })
-  exigences.value = exigencesBrutes
+  exigences.value = exigencesBrutes.filter(exigence => exigence.deleted !== true)
+
+  // Questions de l'évaluation (snapshot des questions de référence).
+  await ensureEvaluationQuestions()
+  questionStatutOriginal.clear()
+  questions.value.forEach(question => questionStatutOriginal.set(question.id, question.statut === true))
 
   // INITIALISATION OBLIGATOIRE DE FORMDATA
   const initialForm = {}
@@ -492,52 +639,52 @@ watch(formData, updateScores, { deep: true })
     <div class="container">
       <header class="page-header mb-4">
         <div>
-          <p class="eyebrow mb-1">Evaluation</p>
+          <p class="eyebrow mb-1">{{ t('detail.eyebrow') }}</p>
           <h1 class="h4 mb-1 fw-bold">{{ data.menace_lib }}, {{ data.province }}</h1>
           <p class="text-secondary mb-0">
             {{ data.entite }} &middot;
-            {{ data.niveau }} &middot;
+            {{ domainLabel('level', data.niveau) }} &middot;
             {{ data.periode }}
-            <span v-if="data.etat"> &middot; {{ data.etat }}</span>
+            <span v-if="data.etat"> &middot; {{ domainLabel('evaluationState', data.etat) }}</span>
           </p>
         </div>
         <RouterLink class="btn btn-light profile-save-btn" to="/evaluations">
           <i class="bi bi-arrow-left"></i>
-          Retour
+          {{ t('detail.back') }}
         </RouterLink>
       </header>
 
       <form @submit.prevent="save">
         <div class="evaluation-detail-layout">
-          <Sidebar :data="data"/>
+          <Sidebar :data="data" :disabled="isValidated || !canEdit()"/>
           <section class="evaluation-detail-main">
             <div class="detail-save-bar card">
               <div class="card-body">
                 <div>
-                  <strong>Exigences par pilier</strong>
+                  <strong>{{ t('detail.requirementsByPillar') }}</strong>
                   <small class="d-block">
-                    {{ treatedCount }} / {{ exigences.length }} exigence{{ exigences.length > 1 ? 's' : '' }} trait&eacute;e{{ treatedCount > 1 ? 's' : '' }}
+                    {{ tc('detail.treatedProgress', exigences.length, { treated: treatedCount, total: exigences.length }) }}
                   </small>
                   <small v-if="nonTraitees" class="text-danger fw-semibold d-block">
                     <i class="bi bi-exclamation-triangle"></i>
-                    {{ nonTraitees }} exigence{{ nonTraitees > 1 ? 's' : '' }} non statu&eacute;e{{ nonTraitees > 1 ? 's' : '' }} &mdash; validation bloqu&eacute;e
+                    {{ tc('detail.untreated', nonTraitees) }}
                   </small>
                 </div>
                 <div class="detail-action-buttons">
                   <button v-if="canEdit() && !isValidated" class="btn btn-primary profile-save-btn" type="submit">
                     <i class="bi bi-check2-circle"></i>
-                    Enregistrer
+                    {{ t('detail.save') }}
                   </button>
                   <button
                     v-if="canValidate()"
                     class="btn btn-success profile-save-btn"
                     type="button"
                     :disabled="isValidated || nonTraitees > 0"
-                    :title="nonTraitees ? `Complétez les ${nonTraitees} exigence(s) non statuée(s) avant de valider` : undefined"
+                    :title="nonTraitees ? tc('detail.untreatedTitle', nonTraitees) : undefined"
                     @click="validateEvaluation"
                   >
                     <i class="bi bi-patch-check"></i>
-                    {{ isValidated ? 'Validée' : 'Valider' }}
+                    {{ isValidated ? t('detail.validated') : t('detail.validate') }}
                   </button>
                   <RouterLink
                     v-if="isValidated"
@@ -545,17 +692,26 @@ watch(formData, updateScores, { deep: true })
                     :to="`/evaluation/${id}/planning`"
                   >
                     <i class="bi bi-list-check"></i>
-                    Planning des activités
+                    {{ t('detail.planning') }}
                   </RouterLink>
                   <button class="btn btn-outline-primary profile-save-btn" type="button" @click="openReport">
                     <i class="bi bi-file-earmark-text"></i>
-                    Rapport
+                    {{ t('detail.report') }}
+                  </button>
+                  <button
+                    v-if="canDelete()"
+                    class="btn btn-outline-danger profile-save-btn"
+                    type="button"
+                    @click="removeEvaluation"
+                  >
+                    <i class="bi bi-trash"></i>
+                    {{ t('detail.delete') }}
                   </button>
                 </div>
               </div>
             </div>
 
-            <fieldset class="pillar-requirement-list border-0 p-0 m-0" :disabled="isValidated || !canEdit()">
+            <div class="pillar-requirement-list border-0 p-0 m-0">
               <div class="pillar-list" v-for="pilier in sortedPiliers" :key="pilier.id">
                 <div class="pillar-row">
                   <div class="pillar-head text-success">
@@ -569,67 +725,97 @@ watch(formData, updateScores, { deep: true })
                     >
                       <!-- Sécurisation : on vérifie que la clé existe dans formData -->
                       <template v-if="formData[exigence.id]">
-                        <div class="requirement-head">
+                        <fieldset class="requirement-head border-0 p-0 m-0" :disabled="isValidated || !canEdit()">
                           <div>
                             <small>{{ exigence.code }}</small>
                             <strong>{{ exigence.lib }}</strong>
                           </div>
                           <!-- Liaison sur l'ID de l'exigence -->
                           <div v-if="isRapide">
-                            <span class="d-block small mb-1">Cote</span>
+                            <span class="d-block small mb-1">{{ t('detail.cote') }}</span>
                             <CoteToggle v-model="formData[exigence.id].cote" v-model:statut="formData[exigence.id].statut" :code="exigence.code" />
                           </div>
                           <StatutToggle v-else v-model="formData[exigence.id].statut" />
+                        </fieldset>
+
+                        <!-- Questions de l'exigence : tableau repliable. -->
+                        <div class="requirement-questions">
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-light questions-toggle"
+                            :aria-expanded="isQuestionsOpen(exigence.id)"
+                            @click="toggleQuestions(exigence.id)"
+                          >
+                            <i class="bi" :class="isQuestionsOpen(exigence.id) ? 'bi-chevron-up' : 'bi-chevron-down'"></i>
+                            {{ t('detail.questions') }}
+                            <span class="badge text-bg-secondary">{{ questionsFor(exigence.id).length }}</span>
+                          </button>
+                          <div v-if="isQuestionsOpen(exigence.id)" class="table-responsive mt-2">
+                            <table class="table table-sm align-middle mb-0 question-table">
+                              <thead>
+                                <tr>
+                                  <th class="question-code">{{ t('common.code') }}</th>
+                                  <th>{{ t('detail.question') }}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr v-for="(question, qIndex) in questionsFor(exigence.id)" :key="question.id">
+                                  <td class="question-code"><strong>Q{{ String(qIndex + 1).padStart(2, '0') }}</strong></td>
+                                  <td class="small">{{ question.lib }}</td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
 
-                        <div class="requirement-fields">
+                        <fieldset class="requirement-fields border-0 p-0 m-0" :disabled="isValidated || !canEdit()">
                           <div v-if="isRapide">
-                            <label class="form-label" :for="'argument-' + exigence.id">Argument</label>
+                            <label class="form-label" :for="'argument-' + exigence.id">{{ t('detail.argument') }}</label>
                             <textarea class="form-control" :id="'argument-' + exigence.id" rows="3" v-model="formData[exigence.id].argument"></textarea>
                           </div>
                           <div>
-                            <label class="form-label" :for="'preuve-' + exigence.id">Preuve / r&eacute;f&eacute;rence</label>
+                            <label class="form-label" :for="'preuve-' + exigence.id">{{ t('detail.evidence') }}</label>
                             <input class="form-control" :id="'preuve-' + exigence.id" type="text" v-model="formData[exigence.id].preuve">
                           </div>
                           <div>
-                            <label class="form-label" :for="'comm-' + exigence.id">Commentaires</label>
+                            <label class="form-label" :for="'comm-' + exigence.id">{{ t('detail.comments') }}</label>
                             <input class="form-control" :id="'comm-' + exigence.id" type="text" v-model="formData[exigence.id].commentaires">
                           </div>
                           <div>
-                            <label class="form-label" :for="'lacunes-' + exigence.id">Lacunes</label>
+                            <label class="form-label" :for="'lacunes-' + exigence.id">{{ t('detail.gaps') }}</label>
                             <input class="form-control" :id="'lacunes-' + exigence.id" type="text" v-model="formData[exigence.id].lacunes">
                           </div>
                           <div>
-                            <label class="form-label" :for="'actions-' + exigence.id">Points d&rsquo;action</label>
+                            <label class="form-label" :for="'actions-' + exigence.id">{{ t('detail.actions') }}</label>
                             <input class="form-control" :id="'actions-' + exigence.id" type="text" v-model="formData[exigence.id].actions">
                           </div>
                           <div>
-                            <label class="form-label" :for="'resp-' + exigence.id">Responsables</label>
+                            <label class="form-label" :for="'resp-' + exigence.id">{{ t('detail.responsible') }}</label>
                             <input class="form-control" :id="'resp-' + exigence.id" type="text" v-model="formData[exigence.id].responsables">
                           </div>
                           <div>
-                            <label class="form-label" :for="'delai-' + exigence.id">D&eacute;lai</label>
+                            <label class="form-label" :for="'delai-' + exigence.id">{{ t('detail.deadline') }}</label>
                             <input class="form-control" :id="'delai-' + exigence.id" type="date" v-model="formData[exigence.id].delai">
                           </div>
                           <div>
-                            <label class="form-label" :for="'ressources-' + exigence.id">Ressources</label>
+                            <label class="form-label" :for="'ressources-' + exigence.id">{{ t('detail.resources') }}</label>
                             <input class="form-control" :id="'ressources-' + exigence.id" type="text" v-model="formData[exigence.id].ressources">
                           </div>
                           <div>
-                            <label class="form-label" :for="'partenaires-' + exigence.id">Partenaires</label>
+                            <label class="form-label" :for="'partenaires-' + exigence.id">{{ t('detail.partners') }}</label>
                             <input class="form-control" :id="'partenaires-' + exigence.id" type="text" v-model="formData[exigence.id].partenaires">
                           </div>
                           <div>
-                            <label class="form-label" :for="'obs-' + exigence.id">Observation</label>
+                            <label class="form-label" :for="'obs-' + exigence.id">{{ t('detail.observation') }}</label>
                             <input class="form-control" :id="'obs-' + exigence.id" type="text" v-model="formData[exigence.id].observation">
                           </div>
-                        </div>
+                        </fieldset>
                       </template>
                     </div>
                   </div>
                 </div>
               </div>
-            </fieldset>
+            </div>
 
           </section>
         </div>

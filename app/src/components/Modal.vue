@@ -14,6 +14,7 @@
 //   de la page, focus initial et piège de tabulation.
 // ---------------------------------------------------------------
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { t } from '../i18n'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -49,8 +50,12 @@ watch(visible, async value => {
     previouslyFocused.value = document.activeElement
     document.body.classList.add('modal-open')
     await nextTick()
+    // Priorité au premier champ de saisie : le bouton de fermeture, présent
+    // avant lui dans le DOM, capterait sinon le focus d'ouverture.
     const target = dialogRef.value?.querySelector(
-      '[autofocus], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+    ) || dialogRef.value?.querySelector(
+      '[autofocus], button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
     )
     target?.focus?.()
     emit('opened')
@@ -136,7 +141,7 @@ defineExpose({ showModal, hideModal, close })
             <button
               type="button"
               class="btn-close"
-              aria-label="Fermer"
+              :aria-label="t('common.close')"
               :disabled="busy"
               @click="close('close-button')"
             ></button>

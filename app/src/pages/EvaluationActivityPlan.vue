@@ -1,11 +1,15 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { db } from '../db'
 import { localDateStamp } from '../datetime'
+import { useStore } from '../store'
+import { evaluationInScope } from '../scope'
+import { t, domainLabel } from '../i18n'
 
 const route = useRoute()
 const router = useRouter()
+const store = useStore()
 const id = String(route.params.id ?? '')
 
 const evaluation = ref(null)
@@ -13,23 +17,23 @@ const rows = ref([])
 const loading = ref(true)
 const error = ref('')
 
-const columns = [
-  { key: 'pilier', label: 'Pilier' },
-  { key: 'exigence', label: 'Exigence' },
-  { key: 'lacunes', label: 'Lacune' },
-  { key: 'actions', label: "Point d'action" },
-  { key: 'responsables', label: 'Responsable' },
-  { key: 'delai', label: 'Délai' },
-  { key: 'partenaires', label: 'Partenaire' },
-  { key: 'ressources', label: 'Ressource' }
-]
+const columns = computed(() => [
+  { key: 'pilier', label: t('activity.column.pillar') },
+  { key: 'exigence', label: t('activity.column.requirement') },
+  { key: 'lacunes', label: t('activity.column.gap') },
+  { key: 'actions', label: t('activity.column.action') },
+  { key: 'responsables', label: t('activity.column.responsible') },
+  { key: 'delai', label: t('activity.column.deadline') },
+  { key: 'partenaires', label: t('activity.column.partner') },
+  { key: 'ressources', label: t('activity.column.resource') }
+])
 
 const sortByCode = (a, b) => String(a.code ?? '').localeCompare(String(b.code ?? ''), 'fr', { numeric: true })
 
 const loadPlan = async () => {
   try {
     const record = await db.evaluations.get(id)
-    if (!record) {
+    if (!record || record.deleted === true || !evaluationInScope(record, store.currentUser)) {
       await router.replace('/evaluations')
       return
     }
@@ -81,7 +85,7 @@ const loadPlan = async () => {
     )
   } catch (loadError) {
     console.error('Erreur lors du chargement du planning des activités :', loadError)
-    error.value = `Impossible de charger le planning des activités : ${loadError.message}`
+    error.value = t('activity.loadError', { message: loadError.message })
   } finally {
     loading.value = false
   }
@@ -94,18 +98,18 @@ const exportCsv = () => {
     return `"${safeText.replace(/"/g, '""')}"`
   }
   const csv = [
-    columns.map(({ label }) => csvCell(label)).join(';'),
-    ...rows.value.map(row => columns.map(({ key }) => csvCell(row[key])).join(';'))
+    columns.value.map(({ label }) => csvCell(label)).join(';'),
+    ...rows.value.map(row => columns.value.map(({ key }) => csvCell(row[key])).join(';'))
   ].join('\r\n')
   const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
-  const safeName = String(evaluation.value?.menace_lib ?? 'evaluation')
+  const safeName = String(evaluation.value?.menace_lib ?? t('pdf.fallback'))
     .replace(/[^a-z0-9]+/gi, '_')
-    .replace(/^_+|_+$/g, '') || 'evaluation'
+    .replace(/^_+|_+$/g, '') || t('pdf.fallback')
 
   link.href = url
-  link.download = `Planning_activites_${safeName}_${localDateStamp(new Date())}.csv`
+  link.download = `${t('activity.filePrefix')}_${safeName}_${localDateStamp(new Date())}.csv`
   document.body.appendChild(link)
   link.click()
   link.remove()
@@ -120,25 +124,25 @@ onMounted(loadPlan)
     <div class="container">
       <header class="page-header mb-4">
         <div>
-          <p class="eyebrow mb-1">Évaluation validée</p>
-          <h1 class="h4 mb-1 fw-bold">Planning des activités</h1>
+          <p class="eyebrow mb-1">{{ t('activity.eyebrow') }}</p>
+          <h1 class="h4 mb-1 fw-bold">{{ t('activity.title') }}</h1>
           <p v-if="evaluation" class="text-secondary mb-0">
             {{ evaluation.menace_lib }} &middot;
             {{ evaluation.province }} &middot;
-            {{ evaluation.niveau }} &middot;
+            {{ domainLabel('level', evaluation.niveau) }} &middot;
             {{ evaluation.entite }} &middot;
             {{ evaluation.periode }}
           </p>
         </div>
         <RouterLink class="btn btn-light profile-save-btn" :to="`/evaluation/${id}`">
           <i class="bi bi-arrow-left"></i>
-          Retour à l’évaluation
+          {{ t('activity.back') }}
         </RouterLink>
       </header>
 
       <section class="card">
         <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-          <h2 class="h5 mb-0">Plan d’action</h2>
+          <h2 class="h5 mb-0">{{ t('activity.planTitle') }}</h2>
           <button
             class="btn btn-outline-success"
             type="button"
@@ -146,14 +150,14 @@ onMounted(loadPlan)
             @click="exportCsv"
           >
             <i class="bi bi-file-earmark-spreadsheet"></i>
-            Générer le fichier CSV
+            {{ t('activity.exportCsv') }}
           </button>
         </div>
         <div class="card-body">
-          <p v-if="loading" class="text-secondary mb-0" role="status">Chargement du planning…</p>
+          <p v-if="loading" class="text-secondary mb-0" role="status">{{ t('activity.loading') }}</p>
           <p v-else-if="error" class="alert alert-danger mb-0" role="alert">{{ error }}</p>
           <p v-else-if="rows.length === 0" class="text-secondary mb-0">
-            Aucune exigence n’est associée à cette évaluation.
+            {{ t('activity.empty') }}
           </p>
           <div v-else class="table-responsive">
             <table class="table table-bordered table-striped table-sm align-middle mb-0">

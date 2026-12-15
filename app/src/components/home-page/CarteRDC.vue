@@ -14,10 +14,11 @@
 //   sont embarqués dans src/fixture/rdc-provinces.js.
 // ---------------------------------------------------------------
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { db } from '../../db'
 import { useStore } from '../../store'
 import { useCurrentEvaluations } from '../../consolidation'
 import { useRefreshOnPull } from '../../refreshOnPull'
+import { loadScopedEvaluations } from '../../scope'
+import { t, tc } from '../../i18n'
 import { RDC_PROVINCES, MAP_WIDTH, MAP_HEIGHT } from '../../fixture/rdc-provinces'
 
 const store = useStore()
@@ -61,10 +62,10 @@ const average = rows => {
 const scoreOf = name => average(grouped.value.get(name))
 
 const stateOf = score => {
-  if (score === null) return { color: COLORS.none, label: 'Aucune évaluation', css: 'is-none' }
-  if (score < 65) return { color: COLORS.low, label: `Alerte rouge — ${score}%`, css: 'is-low' }
-  if (score <= 85) return { color: COLORS.mid, label: `Suivi rapproché — ${score}%`, css: 'is-mid' }
-  return { color: COLORS.high, label: `Conforme — ${score}%`, css: 'is-high' }
+  if (score === null) return { color: COLORS.none, label: t('home.band.none'), css: 'is-none' }
+  if (score < 65) return { color: COLORS.low, label: t('home.band.low', { score }), css: 'is-low' }
+  if (score <= 85) return { color: COLORS.mid, label: t('home.band.mid', { score }), css: 'is-mid' }
+  return { color: COLORS.high, label: t('home.band.high', { score }), css: 'is-high' }
 }
 
 const colorOf = name => stateOf(scoreOf(name)).color
@@ -143,7 +144,7 @@ const filterOnProvince = () => {
 // Relecture après un pull et au retour dans l'onglet : la synchro
 // automatique peut avoir rapatrié de nouvelles évaluations.
 const loadEvaluations = async () => {
-  evaluations.value = await db.evaluations.toArray()
+  evaluations.value = await loadScopedEvaluations(store.currentUser)
 }
 
 onMounted(async () => {
@@ -162,21 +163,14 @@ onUnmounted(() => {
     <div class="card-body">
       <div class="section-title">
         <i class="bi bi-geo-alt"></i>
-        <h3>Carte de la pr&eacute;paration</h3>
+        <h3>{{ t('home.mapTitle') }}</h3>
       </div>
-      <p class="text-secondary small mb-3">
-        Score consolid&eacute; des &eacute;valuations courantes pour
-        <strong>{{ store.STATES.menace_id || 'toutes les menaces' }}</strong>
-        &nbsp;/&nbsp; axe <strong>{{ store.STATES.axe || 'tous' }}</strong>.
-        Cliquez sur une province pour le d&eacute;tail par niveau.
-      </p>
-
       <div class="map-layout">
         <svg
           class="rdc-map"
           :viewBox="VIEW_BOX"
           role="img"
-          aria-label="Carte interactive des provinces de la RDC selon le score de préparation"
+          :aria-label="t('home.mapAria')"
         >
           <!-- Niveau Central : étoile hors carte, à gauche -->
           <g
@@ -188,10 +182,10 @@ onUnmounted(() => {
             @click="toggle('Niveau Central')"
             @keydown="onKey($event, 'Niveau Central')"
           >
-            <title>Niveau Central — {{ stateOf(centralScore).label }}</title>
+            <title>{{ t('home.centralLine1') }} {{ t('home.centralLine2') }} — {{ stateOf(centralScore).label }}</title>
             <path :d="STAR_PATH" :fill="stateOf(centralScore).color" />
-            <text x="-55" y="343" text-anchor="middle">Niveau</text>
-            <text x="-55" y="354" text-anchor="middle">Central</text>
+            <text x="-55" y="343" text-anchor="middle">{{ t('home.centralLine1') }}</text>
+            <text x="-55" y="354" text-anchor="middle">{{ t('home.centralLine2') }}</text>
           </g>
 
           <!-- Provinces -->
@@ -228,10 +222,10 @@ onUnmounted(() => {
           <template v-if="selected">
             <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
               <div>
-                <p class="small text-secondary mb-0">Province</p>
+                <p class="small text-secondary mb-0">{{ t('common.province') }}</p>
                 <h4 class="h6 mb-0">{{ selected }}</h4>
               </div>
-              <button class="btn-close" type="button" aria-label="Fermer" @click="selected = null"></button>
+              <button class="btn-close" type="button" :aria-label="t('home.mapClose')" @click="selected = null"></button>
             </div>
 
             <div class="detail-score mb-3" :style="{ '--score-color': selectedState.color }">
@@ -259,30 +253,27 @@ onUnmounted(() => {
                   :style="{ width: `${row.score ?? 0}%`, backgroundColor: row.color }"
                 ></div>
               </div>
-              <small class="text-secondary">{{ row.count }} &eacute;valuation{{ row.count > 1 ? 's' : '' }}</small>
+              <small class="text-secondary">{{ tc('home.evaluationCount', row.count) }}</small>
             </div>
 
             <button class="btn btn-sm btn-outline-primary mt-3 w-100" type="button" @click="filterOnProvince">
-              <i class="bi bi-funnel me-1"></i> Filtrer le tableau
+              <i class="bi bi-funnel me-1"></i> {{ t('home.filterTable') }}
             </button>
           </template>
 
           <div v-else class="detail-placeholder">
             <i class="bi bi-cursor d-block mb-2"></i>
-            <span>S&eacute;lectionnez une province ou l’&eacute;toile du Niveau Central.</span>
+            <span>{{ t('home.mapPlaceholder') }}</span>
           </div>
         </aside>
       </div>
 
       <div class="map-legend mt-3">
-        <span><i :style="{ background: COLORS.low }"></i> Rouge (&lt; 65%)</span>
-        <span><i :style="{ background: COLORS.mid }"></i> Jaune (65–85%)</span>
-        <span><i :style="{ background: COLORS.high }"></i> Vert (&gt; 85%)</span>
-        <span><i :style="{ background: COLORS.none }"></i> Aucune &eacute;valuation</span>
+        <span><i :style="{ background: COLORS.low }"></i> {{ t('home.legendLow') }}</span>
+        <span><i :style="{ background: COLORS.mid }"></i> {{ t('home.legendMid') }}</span>
+        <span><i :style="{ background: COLORS.high }"></i> {{ t('home.legendHigh') }}</span>
+        <span><i :style="{ background: COLORS.none }"></i> {{ t('home.legendNone') }}</span>
       </div>
-      <small class="text-secondary d-block mt-2">
-        Trac&eacute;s : geoBoundaries / OpenStreetMap (ODbL), int&eacute;gr&eacute;s localement — fonctionne hors ligne.
-      </small>
     </div>
   </article>
 </template>
@@ -294,10 +285,12 @@ onUnmounted(() => {
   align-items: stretch;
 }
 
+/* Carte et fiche de détail se partagent la largeur à parts égales :
+   chaque bloc occupe la moitié de la ligne (moins la gouttière). */
 .rdc-map {
-  flex: 1 1 auto;
-  width: 100%;
-  max-width: 560px;
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
   height: auto;
   background: #f8fafc;
   border: 1px solid #e9eef6;
@@ -347,7 +340,8 @@ onUnmounted(() => {
 }
 
 .map-detail {
-  flex: 0 0 260px;
+  flex: 1 1 0;
+  min-width: 0;
   border: 1px solid #e9eef6;
   border-radius: 8px;
   padding: 1rem;

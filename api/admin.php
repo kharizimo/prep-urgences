@@ -55,7 +55,7 @@ $self = basename(__FILE__);
             <div class="card-body">
               <span class="op-icon text-warning"><i class="bi bi-clipboard2-data"></i></span>
               <h2 class="h6 mt-2">Exporter les évaluations</h2>
-              <p class="text-secondary small">JSON : evaluations, evaluation_piliers, evaluation_exigences.</p>
+              <p class="text-secondary small">JSON : evaluations, evaluation_piliers, evaluation_exigences, evaluation_questions.</p>
               <button class="btn btn-outline-primary btn-sm" type="button" data-action="export_evaluations">Exporter</button>
             </div>
           </div>

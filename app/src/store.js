@@ -1,8 +1,10 @@
 import {defineStore} from 'pinia'
 import {computed, ref} from 'vue'
 import {getProvinces} from './ess'
-import {apiLogin, apiLogout, apiMe, clearToken, getToken} from './authApi'
-import {ROLE_PERMISSIONS, ROLE_LABELS, ROLE_ORDER} from './auth'
+import {apiLogin, apiLogout, apiMe, clearToken, getToken, isTokenExpired} from './authApi'
+import {ROLE_PERMISSIONS, ROLE_ORDER} from './auth'
+import {domainLabel} from './i18n'
+import {provinceScope} from './scope'
 
 export const useStore = defineStore('main',()=>{
     const CONSTANTES = ref({
@@ -19,6 +21,13 @@ export const useStore = defineStore('main',()=>{
     const loadProvinces = async () => {
         const list = await getProvinces()
         provinces.value = list.length ? list : FALLBACK_PROVINCES
+        // Périmètre provincial : un compte non-Master rattaché à une
+        // province ne travaille que sur celle-ci. Le filtre d'écran est
+        // calé sur cette province et n'est plus ramené au niveau central.
+        if (provinceScope(session.value) !== null) {
+            STATES.value.province = String(session.value.province)
+            return provinces.value
+        }
         // Sélection par défaut : « Niveau Central » (niveau national, jamais
         // présent dans le référentiel ESS). Une sélection existante valide est
         // conservée ; toute autre valeur est ramenée à « Niveau Central ».
@@ -49,10 +58,15 @@ export const useStore = defineStore('main',()=>{
             const raw = localStorage.getItem(SESSION_KEY)
             session.value = raw ? JSON.parse(raw) : null
         } catch { session.value = null }
-        // Un profil sans jeton n'est plus connectable : l'API refuse
-        // toute route, on ne laisse donc pas l'interface croire le
-        // contraire jusqu'au premier appel.
-        if (session.value && !getToken()) session.value = null
+        // Un profil sans jeton, ou dont le jeton est deja expire (8 h),
+        // n'est plus connectable : l'API refuse toute route. On efface
+        // aussi le jeton perime pour ne pas provoquer un 401 a chaque
+        // rechargement.
+        if (session.value && (!getToken() || isTokenExpired())) {
+            clearToken()
+            session.value = null
+            persistSession()
+        }
         return session.value
     }
 
@@ -81,6 +95,9 @@ export const useStore = defineStore('main',()=>{
             province: result.user.province,
             etat: result.user.etat
         }
+        if (provinceScope(session.value) !== null) {
+            STATES.value.province = String(session.value.province)
+        }
         persistSession()
         return { ok: true, user: session.value }
     }
@@ -89,7 +106,19 @@ export const useStore = defineStore('main',()=>{
     // compte bloque, revoque) ferme la session locale : l'utilisateur
     // est renvoye vers /login par la garde de routes.
     const refreshSession = async () => {
-        if (!session.value || !getToken()) return { ok: false }
+        // Jeton deja expire d'apres l'echeance enregistree au login : le
+        // serveur le refuserait, et le navigateur afficherait un 401 rouge
+        // a chaque rechargement. On ferme la session locale sans appel
+        // reseau. Aucun jeton present (ou un profil orphelin) : idem.
+        if (isTokenExpired()) {
+            if (session.value || getToken()) {
+                clearToken()
+                session.value = null
+                persistSession()
+            }
+            return { ok: false }
+        }
+        if (!session.value) return { ok: false }
         const result = await apiMe()
         if (result.ok !== true) {
             logout()
@@ -103,6 +132,9 @@ export const useStore = defineStore('main',()=>{
             province: result.user.province,
             etat: result.user.etat
         }
+        if (provinceScope(session.value) !== null) {
+            STATES.value.province = String(session.value.province)
+        }
         persistSession()
         return { ok: true, user: session.value, permissions: result.permissions }
     }
@@ -114,6 +146,7 @@ export const useStore = defineStore('main',()=>{
         apiLogout()
         clearToken()
         session.value = null
+        STATES.value = {menace_id:'',niveau:'',province:'',entite:'',axe:''}
         persistSession()
     }
 
@@ -122,7 +155,7 @@ export const useStore = defineStore('main',()=>{
     const currentUser = computed(() => session.value)
 
     const can = permission => (ROLE_PERMISSIONS[permission] || []).includes(role.value)
-    const roleLabel = r => ROLE_LABELS[r] || r || '—'
+    const roleLabel = r => r ? domainLabel('role', r) : '—'
     const canManageMaster = () => can('users.manage.master')
 
     return {CONSTANTES, provinces, STATES, loadProvinces, session, restoreSession, login, refreshSession, logout, isLoggedIn, role, currentUser, can, roleLabel, ROLE_ORDER, canManageMaster}

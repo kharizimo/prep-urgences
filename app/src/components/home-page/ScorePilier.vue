@@ -1,13 +1,13 @@
 <template>
-  <article class="card h-100">
+  <article class="card h-100 home-pillars-card">
     <div class="card-body">
       <div class="section-title">
         <i class="bi bi-columns-gap"></i>
-        <h3>Scores globaux par pilier</h3>
+        <h3>{{ t('home.pillarScores') }}</h3>
       </div>
       <div class="pillar-list" id="pillarScores">
         <div v-if="pillars.length === 0" class="text-secondary">
-          Aucun pilier pour cette s&eacute;lection.
+          {{ t('home.noPillar') }}
         </div>
         <div v-for="pillar in pillars" :key="pillar.id" class="pillar-row">
           <div class="pillar-head">
@@ -20,7 +20,7 @@
             :aria-valuenow="pillar.score"
             aria-valuemin="0"
             aria-valuemax="100"
-            :aria-label="`Score ${pillar.name}`"
+            :aria-label="t('home.scoreAria', { level: pillar.name })"
           >
             <div
               class="progress-bar"
@@ -40,6 +40,8 @@ import { db } from '../../db'
 import { useStore } from '../../store'
 import { useCurrentEvaluations } from '../../consolidation'
 import { useRefreshOnPull } from '../../refreshOnPull'
+import { loadScopedEvaluations, matchesProvinceFilter } from '../../scope'
+import { t } from '../../i18n'
 
 const store = useStore()
 const evaluations = ref([])
@@ -47,7 +49,7 @@ const evaluationPillars = ref([])
 
 // Ref computed : évaluations courantes restreintes aux filtres de l'écran.
 const matchingEvaluations = useCurrentEvaluations(evaluations, evaluation =>
-  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  matchesProvinceFilter(evaluation, store.STATES.province) &&
   (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
   (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
 )
@@ -66,7 +68,7 @@ const pillars = computed(() => {
       const current = groupedPillars.get(id) || {
         id,
         code: pillar.code,
-        name: pillar.lib || `Pilier ${id}`,
+        name: pillar.lib || t('home.pillarFallback', { id }),
         scores: []
       }
       const score = Number(pillar.score)
@@ -96,7 +98,7 @@ const progressClass = score => {
 
 const load = async () => {
   const [evaluationRows, pillarRows] = await Promise.all([
-    db.evaluations.toArray(),
+    loadScopedEvaluations(store.currentUser),
     db.evaluation_piliers.toArray()
   ])
   evaluations.value = evaluationRows
@@ -106,3 +108,35 @@ const load = async () => {
 onMounted(load)
 useRefreshOnPull(load)
 </script>
+
+<style scoped>
+/* Liste des piliers consolidés : hauteur bornée et ascenseur pour ne pas
+   allonger indéfiniment la carte à côté du tableau des évaluations. */
+.home-pillars-card .card-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.home-pillars-card .pillar-list {
+  max-height: 26rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: .35rem;
+  scrollbar-color: #b8c4d4 transparent;
+  scrollbar-width: thin;
+}
+
+.home-pillars-card .pillar-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.home-pillars-card .pillar-list::-webkit-scrollbar-thumb {
+  background: #b8c4d4;
+  border-radius: 999px;
+}
+
+.home-pillars-card .pillar-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+</style>

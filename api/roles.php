@@ -15,8 +15,9 @@
 //
 //   Roles (cahier des charges) :
 //     Master      : tous les droits
-//     Admin       : creer les utilisateurs (sans supprimer)
-//     Editeur     : creer / evaluer
+//     Admin       : creer les utilisateurs (sans supprimer) ; creer,
+//                   modifier, supprimer et valider les evaluations
+//     Editeur     : modifier les evaluations
 //     Observateur : visualisation seule
 // ---------------------------------------------------------------
 
@@ -61,9 +62,10 @@ class Roles
             'users.delete' => ['Master'],
             'users.manage.master' => ['Master'],
             // --- evaluations ---
-            'evaluation.create' => ['Master', 'Editeur'],
-            'evaluation.edit' => ['Master', 'Editeur'],
-            'evaluation.validate' => ['Master', 'Admin', 'Editeur'],
+            'evaluation.create' => ['Master', 'Admin'],
+            'evaluation.edit' => ['Master', 'Admin', 'Editeur'],
+            'evaluation.delete' => ['Master', 'Admin'],
+            'evaluation.validate' => ['Master', 'Admin'],
             // --- referentiel sanitaire (provinces, zones, aires, ESS) ---
             'sanitaire.view' => ['Master', 'Admin'],
             'sanitaire.create' => ['Master', 'Admin'],

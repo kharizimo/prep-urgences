@@ -26,12 +26,13 @@ const routes = [
     {path:'/evaluation/:id/planning',component:EvaluationActivityPlan,meta:{requiresAuth:true}},
     {path:'/evaluation/:id',component:EvaluationDetail,meta:{requiresAuth:true}},
     {path:'/referentiel',component:Referentiel,meta:{requiresAuth:true}},
+    {path:'/pyramide-sanitaire',component:ReferentielSante,meta:{requiresAuth:true},props:{niveau:'provinces'}},
     {path:'/users',component:Users,meta:{requiresAuth:true,roles:ADMIN}},
     {path:'/remote',component:Remote,meta:{requiresAuth:true,roles:ADMIN}},
-    {path:'/provinces',...territories(ADMIN),props:{niveau:'provinces'}},
-    {path:'/zones-sante',...territories(ADMIN),props:{niveau:'zones_sante'}},
-    {path:'/aires-sante',...territories(ADMIN),props:{niveau:'aires_sante'}},
-    {path:'/ess',...territories(ADMIN),props:{niveau:'ess'}},
+    {path:'/provinces',...territories(),props:{niveau:'provinces'}},
+    {path:'/zones-sante',...territories(),props:{niveau:'zones_sante'}},
+    {path:'/aires-sante',...territories(),props:{niveau:'aires_sante'}},
+    {path:'/ess',...territories(),props:{niveau:'ess'}},
     {path:'/login',component:Login,meta:{requiresAuth:false,authPage:true}},
     // Reinitialisation du mot de passe : les etapes 2 et 3 dependent
     // d'un code/jeton detenu en memoire (cf. passwordReset.js). Un

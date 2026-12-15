@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router';
 import Logo from '../components/Logo.vue';
 import { applyNewPassword, clearResetFlow, resetEmail } from '../passwordReset';
 import { MIN_PASSWORD_LENGTH } from '../auth';
+import { t } from '../i18n';
 
 const router = useRouter();
 
@@ -17,7 +18,7 @@ const loading = ref(false);
 // Meme regle que le formulaire de creation de compte (auth.js /
 // Users.vue) : la longueur minimale, rien de plus.
 const rules = computed(() => [
-  { label: `Minimum ${MIN_PASSWORD_LENGTH} caracteres`, ok: password.value.length >= MIN_PASSWORD_LENGTH }
+  { label: t('auth.minChars', { count: MIN_PASSWORD_LENGTH }), ok: password.value.length >= MIN_PASSWORD_LENGTH }
 ]);
 const valid = computed(() => password.value.length > 0 && rules.value.every(r => r.ok));
 const maskedEmail = computed(() => resetEmail.value || '');
@@ -28,14 +29,14 @@ const submit = async () => {
   try {
     const result = await applyNewPassword(resetEmail.value, password.value, confirmation.value);
     if (result.ok !== true) {
-      error.value = result.error || 'Réinitialisation impossible.';
+      error.value = result.error || t('auth.resetImpossible');
       return;
     }
-    alert('Mot de passe réinitialisé avec succès !');
+    alert(t('auth.resetSuccess'));
     router.push('/login');
   } catch (err) {
     console.error("Erreur de réinitialisation du mot de passe :", err);
-    error.value = `Erreur : ${err.message || err}`;
+    error.value = t('auth.requestError', { message: err.message || err });
   } finally {
     loading.value = false;
   }
@@ -61,30 +62,30 @@ onMounted(() => {
         <a class="auth-brand" href="/">
           <Logo />
           <span>
-            <strong>Prep Sant&eacute;</strong>
-            <small>Pr&eacute;paration aux Urgences</small>
+            <strong>{{ t('app.brand') }}</strong>
+            <small>{{ t('app.brandSubtitle') }}</small>
           </span>
         </a>
 
         <div class="auth-heading">
-          <p class="eyebrow mb-1">&Eacute;tape 3 sur 3</p>
-          <h1 id="newTitle">Nouveau mot de passe</h1>
+          <p class="eyebrow mb-1">{{ t('auth.step3') }}</p>
+          <h1 id="newTitle">{{ t('auth.newTitle') }}</h1>
           <p>
-            Choisissez un nouveau mot de passe pour
+            {{ t('auth.newSubtitleFor') }}
             <strong v-if="maskedEmail">{{ maskedEmail }}</strong>.
           </p>
         </div>
 
         <form class="auth-form" @submit.prevent="submit">
           <div>
-            <label class="form-label" for="newPassword">Mot de passe</label>
+            <label class="form-label" for="newPassword">{{ t('auth.password') }}</label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-lock"></i></span>
               <input class="form-control" id="newPassword" name="password"
                 :type="show ? 'text' : 'password'" autocomplete="new-password"
-                placeholder="Votre nouveau mot de passe" v-model="password" required>
+                :placeholder="t('auth.newPasswordPlaceholder')" v-model="password" required>
               <button class="btn btn-outline-secondary" type="button" tabindex="-1"
-                :aria-label="show ? 'Masquer le mot de passe' : 'Afficher le mot de passe'"
+                :aria-label="show ? t('auth.hidePassword') : t('auth.showPassword')"
                 @click="show = !show">
                 <i class="bi" :class="show ? 'bi-eye-slash' : 'bi-eye'"></i>
               </button>
@@ -98,12 +99,12 @@ onMounted(() => {
           </div>
 
           <div>
-            <label class="form-label" for="newConfirm">Confirmer le mot de passe</label>
+            <label class="form-label" for="newConfirm">{{ t('auth.confirmPassword') }}</label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-lock-fill"></i></span>
               <input class="form-control" id="newConfirm" name="confirmation"
                 :type="show ? 'text' : 'password'" autocomplete="new-password"
-                placeholder="Répétez le mot de passe" v-model="confirmation" required>
+                :placeholder="t('auth.confirmPlaceholder')" v-model="confirmation" required>
             </div>
           </div>
 
@@ -112,12 +113,12 @@ onMounted(() => {
           <button class="btn btn-primary auth-submit" type="submit"
             :disabled="loading || !valid || confirmation !== password">
             <i class="bi" :class="loading ? 'bi-arrow-repeat' : 'bi-check2-circle'"></i>
-            {{ loading ? 'Enregistrement...' : 'Réinitialiser le mot de passe' }}
+            {{ loading ? t('form.saving') : t('auth.resetPassword') }}
           </button>
         </form>
 
         <p class="auth-switch text-center mb-0">
-          <a class="auth-link" href="#" @click.prevent="back">Annuler et revenir &agrave; la connexion</a>
+          <a class="auth-link" href="#" @click.prevent="back">{{ t('auth.cancelAndBack') }}</a>
         </p>
       </div>
     </section>

@@ -4,28 +4,28 @@
       <div class="section-title evaluation-title">
         <span>
           <i class="bi bi-clipboard2-check"></i>
-          <h3>Evaluations</h3>
+          <h3>{{ t('home.evaluationsTitle') }}</h3>
         </span>
-        <small id="evaluationScopeLabel">Axe {{ store.STATES.axe || 'Tous' }}</small>
+        <small id="evaluationScopeLabel">{{ t('home.axisScope', { axe: store.STATES.axe ? domainLabel('axe', store.STATES.axe) : t('home.allAxes') }) }}</small>
       </div>
       <div class="table-responsive">
         <table class="table align-middle mb-0">
           <thead>
             <tr>
-              <th>Menace</th>
-              <th>Province</th>
-              <th>Niveau</th>
-              <th>P&eacute;riode</th>
-              <th>Entit&eacute;</th>
-              <th class="text-end">Participants</th>
-              <th class="text-end">Score</th>
-              <th class="text-end">D&eacute;tails</th>
+              <th>{{ t('common.threat') }}</th>
+              <th>{{ t('common.province') }}</th>
+              <th>{{ t('common.level') }}</th>
+              <th>{{ t('common.period') }}</th>
+              <th>{{ t('common.entity') }}</th>
+              <th class="text-end">{{ t('common.participants') }}</th>
+              <th class="text-end">{{ t('common.score') }}</th>
+              <th class="text-end">{{ t('common.details') }}</th>
             </tr>
           </thead>
           <tbody id="recentEvaluations">
             <tr v-if="filteredEvaluations.length === 0">
               <td colspan="8" class="text-center text-secondary">
-                Aucune &eacute;valuation pour cette s&eacute;lection.
+                {{ t('home.noEvaluation') }}
               </td>
             </tr>
             <tr
@@ -49,7 +49,7 @@
                 <RouterLink
                   class="btn btn-sm btn-light details-btn"
                   :to="`/evaluation/${evaluation.id}`"
-                  aria-label="Voir les details"
+                  :aria-label="t('home.viewDetails')"
                 >
                   <i class="bi bi-eye"></i>
                 </RouterLink>
@@ -64,10 +64,11 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { db } from '../../db'
 import { useStore } from '../../store'
 import { useCurrentEvaluations } from '../../consolidation'
 import { useRefreshOnPull } from '../../refreshOnPull'
+import { loadScopedEvaluations, matchesProvinceFilter } from '../../scope'
+import { t, domainLabel } from '../../i18n'
 
 const store = useStore()
 const evaluations = ref([])
@@ -75,7 +76,7 @@ const evaluations = ref([])
 // Ref computed : seules les évaluations courantes sont affichées,
 // puis on applique les filtres province / axe / menace.
 const filteredEvaluations = useCurrentEvaluations(evaluations, evaluation =>
-  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  matchesProvinceFilter(evaluation, store.STATES.province) &&
   (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
   (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
 )
@@ -88,7 +89,7 @@ const scoreClass = score => {
 }
 
 const load = async () => {
-  evaluations.value = await db.evaluations.toArray()
+  evaluations.value = await loadScopedEvaluations(store.currentUser)
 }
 
 onMounted(load)

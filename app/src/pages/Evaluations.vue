@@ -5,16 +5,22 @@ import Modal from '../components/Modal.vue';
 import { db } from '../db.js';
 import { countExigencesNonTraitees } from '../completion.js';
 import { currentEvaluations } from '../consolidation.js';
+import { loadScopedEvaluations, matchesProvinceFilter, provinceScope } from '../scope.js';
+import { deleteEvaluationCascade } from '../evaluationDelete.js';
+import { syncNow } from '../sync';
 import { computed, ref, onMounted, watch } from 'vue';
 import { useStore } from '../store';
 import { useRefreshOnPull } from '../refreshOnPull';
+import { t, tc, domainLabel } from '../i18n';
 
 const store = useStore()
 const showFormModal = ref(false)
 const dataTable = ref([])
 const search = ref('')
 const menaceFilter = ref('')
-const provinceFilter = ref('')
+const provinceFilter = ref(
+  provinceScope(store.currentUser) === null ? '' : String(store.currentUser?.province ?? '')
+)
 // « Évaluations courantes » : une seule version par identité
 // (axe | menace | province | niveau | entité), la plus récente validée.
 // Voir src/consolidation.js. Décochée par défaut : la liste montre tout.
@@ -24,8 +30,8 @@ const normalizeAxe = axe => ['Hopital', "Hôpital préparé", 'Hopitaux'].includ
 // État affiché : une évaluation non validée est « en cours ».
 // La valeur stockée reste 'Brouillon' / 'Valide'.
 const evaluationState = etat => etat === 'Valide'
-  ? { label: 'Validé', className: 'status-good' }
-  : { label: 'En cours', className: 'status-mid' }
+  ? { label: domainLabel('evaluationState', 'Valide'), className: 'status-good' }
+  : { label: domainLabel('evaluationState', 'Brouillon'), className: 'status-mid' }
 
 // Compte, pour chaque évaluation, les exigences encore non statuées
 // (statut null). Une exigence N/A (statut '') est considérée traitée.
@@ -67,7 +73,10 @@ const loadCompletion = async evaluations => {
 }
 
 const loadTable=async()=>{
-  const evaluations = (await db.evaluations.toArray()).filter(evaluation => evaluation.deleted !== true)
+  // Périmètre provincial : le serveur et l'interface partagent la même
+  // règle (voir src/scope.js) ; les évaluations des autres provinces ne
+  // sont jamais chargées dans la liste.
+  const evaluations = await loadScopedEvaluations(store.currentUser)
   const nonTraitees = await loadCompletion(evaluations)
   dataTable.value = evaluations.map(evaluation => ({
     ...evaluation,
@@ -92,7 +101,7 @@ const filteredDataTable = computed(() => {
       ['niveau', filters.niveau],
       ['entite', filters.entite]
     ].every(([field, value]) => !value || evaluation[field] === value)
-    const matchesProvince = !provinceFilter.value || evaluation.province === provinceFilter.value
+    const matchesProvince = matchesProvinceFilter(evaluation, provinceFilter.value)
 
     const matchesAxe = !currentAxe || normalizeAxe(evaluation.axe) === normalizeAxe(currentAxe)
     const matchesCurrent = !currentOnly.value ||
@@ -173,13 +182,30 @@ watch(totalPages, total => {
 
 onMounted(loadTable)
 useRefreshOnPull(loadTable)
+
+// Suppression LOGIQUE d'une évaluation : le parent et ses enfants sont
+// marqués `deleted`, puis transmis au serveur par le push habituel.
+const removeEvaluation = async row => {
+  if (!store.can('evaluation.delete')) return
+  const label = [row.menace_lib, row.province, row.periode].filter(Boolean).join(' · ')
+  if (!window.confirm(t('evaluations.deleteConfirm', { name: label }))) return
+
+  try {
+    await deleteEvaluationCascade(row.id)
+    await loadTable()
+    syncNow().catch(() => {})
+  } catch (error) {
+    console.error('Erreur lors de la suppression :', error)
+    alert(t('evaluations.deleteError', { message: error.message }))
+  }
+}
 </script>
 
 <template>
   <teleport to="#custom-btn">
-    <button v-if="store.can('evaluation.create')" class="btn btn-success" type="button" @click="showFormModal = true">Nouvelle evaluation</button>
+    <button v-if="store.can('evaluation.create')" class="btn btn-success" type="button" @click="showFormModal = true">{{ t('evaluations.new') }}</button>
   </teleport>
-  <Modal v-model="showFormModal" title="Nouvelle évaluation" size="lg">
+  <Modal v-model="showFormModal" :title="t('evaluations.new')" size="lg">
     <FormView @cancel="showFormModal = false" @created="showFormModal = false" />
   </Modal>
   <Filtre
@@ -196,66 +222,76 @@ useRefreshOnPull(loadTable)
       <div class="evaluations-toolbar">
         <div class="section-title mb-0">
           <i class="bi bi-list-check"></i>
-          <h3>Liste des evaluations</h3>
+          <h3>{{ t('evaluations.list') }}</h3>
         </div>
         <div class="evaluations-search input-group">
           <span class="input-group-text"><i class="bi bi-search"></i></span>
-          <input v-model="search" class="form-control" id="evaluationSearch" type="search" placeholder="Rechercher" aria-label="Rechercher une evaluation">
+          <input v-model="search" class="form-control" id="evaluationSearch" type="search" :placeholder="t('common.search')" :aria-label="t('evaluations.searchAria')">
         </div>
       </div>
       <div class="table-responsive">
         <table class="table align-middle mb-0">
           <thead>
             <tr>
-              <th>Axe</th>
-              <th>Menace</th>
-              <th>Niveau</th>
-              <th>Province</th>
-              <th>Entite</th>
-              <th>Periode</th>
-              <th class="text-end">Score</th>
-              <th>&Eacute;tat</th>
-              <th>Compl&eacute;tude</th>
+              <th>{{ t('common.axis') }}</th>
+              <th>{{ t('common.threat') }}</th>
+              <th>{{ t('common.level') }}</th>
+              <th>{{ t('common.province') }}</th>
+              <th>{{ t('common.entity') }}</th>
+              <th>{{ t('common.period') }}</th>
+              <th class="text-end">{{ t('common.score') }}</th>
+              <th>{{ t('common.state') }}</th>
+              <th>{{ t('common.completeness') }}</th>
               <th width="1%"></th>
             </tr>
           </thead>
           <tbody>
               <tr v-if="filteredDataTable.length === 0">
                 <td colspan="10" class="text-center text-secondary py-4">
-                  Aucune &eacute;valuation pour ces filtres.
+                  {{ t('evaluations.none') }}
                 </td>
               </tr>
-              <tr class="evaluation-row" v-for="t in paginatedRows" :key="t.id">
-                <td>{{ t.axe }}</td>
-                <td>{{ t.menace_lib }}</td>
-                <td>{{ t.niveau }}</td>
-                <td>{{ t.province }}</td>
-                <td>{{ t.entite }}</td>
-                <td>{{ t.periode }}</td>
-                <td>{{ t.score }}%</td>
+              <tr class="evaluation-row" v-for="row in paginatedRows" :key="row.id">
+                <td>{{ domainLabel('axe', row.axe) }}</td>
+                <td>{{ row.menace_lib }}</td>
+                <td>{{ domainLabel('level', row.niveau) }}</td>
+                <td>{{ row.province }}</td>
+                <td>{{ row.entite }}</td>
+                <td>{{ row.periode }}</td>
+                <td>{{ row.score }}%</td>
                 <td>
-                  <span class="score-badge" :class="evaluationState(t.etat).className">
-                    {{ evaluationState(t.etat).label }}
+                  <span class="score-badge" :class="evaluationState(row.etat).className">
+                    {{ evaluationState(row.etat).label }}
                   </span>
                 </td>
                 <td>
                   <span
-                    v-if="t.nonTraitees"
+                    v-if="row.nonTraitees"
                     class="score-badge status-mid"
-                    :title="`${t.nonTraitees} exigence(s) non statuée(s) : validation bloquée`"
+                    :title="t('evaluations.untreatedTitle', { count: row.nonTraitees })"
                   >
                     <i class="bi bi-exclamation-triangle"></i>
-                    {{ t.nonTraitees }} non statu&eacute;e{{ t.nonTraitees > 1 ? 's' : '' }}
+                    {{ tc('evaluations.untreated', row.nonTraitees) }}
                   </span>
                   <span v-else class="score-badge status-good">
                     <i class="bi bi-check2"></i>
-                    Compl&egrave;te
+                    {{ t('evaluations.complete') }}
                   </span>
                 </td>
                 <td class="text-end">
-                  <RouterLink class="btn btn-sm btn-light table-action details-btn" type="button" :to="`/evaluation/${t.id}`">
+                  <RouterLink class="btn btn-sm btn-light table-action details-btn" type="button" :to="`/evaluation/${row.id}`">
                     <i class="bi bi-eye"></i>
                   </RouterLink>
+                  <button
+                    v-if="store.can('evaluation.delete')"
+                    class="btn btn-sm btn-light table-action text-danger ms-1"
+                    type="button"
+                    :title="t('evaluations.delete')"
+                    :aria-label="t('evaluations.delete')"
+                    @click="removeEvaluation(row)"
+                  >
+                    <i class="bi bi-trash"></i>
+                  </button>
                 </td>
               </tr>
           </tbody>
@@ -265,14 +301,14 @@ useRefreshOnPull(loadTable)
       <nav
         v-if="needsPagination"
         class="evaluations-pagination d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3"
-        aria-label="Pagination des &eacute;valuations"
+        :aria-label="t('evaluations.paginationAria')"
       >
         <small class="text-secondary">
-          {{ firstIndex }}–{{ lastIndex }} sur {{ filteredDataTable.length }} &eacute;valuations
+          {{ t('evaluations.paginationSummary', { first: firstIndex, last: lastIndex, total: filteredDataTable.length }) }}
         </small>
         <ul class="pagination pagination-sm mb-0">
           <li class="page-item" :class="{ disabled: currentPage === 1 }">
-            <button class="page-link" type="button" aria-label="Page pr&eacute;c&eacute;dente" @click="goTo(currentPage - 1)">
+            <button class="page-link" type="button" :aria-label="t('evaluations.previousPage')" @click="goTo(currentPage - 1)">
               <i class="bi bi-chevron-left"></i>
             </button>
           </li>
@@ -285,7 +321,7 @@ useRefreshOnPull(loadTable)
             </li>
           </template>
           <li class="page-item" :class="{ disabled: currentPage === totalPages }">
-            <button class="page-link" type="button" aria-label="Page suivante" @click="goTo(currentPage + 1)">
+            <button class="page-link" type="button" :aria-label="t('evaluations.nextPage')" @click="goTo(currentPage + 1)">
               <i class="bi bi-chevron-right"></i>
             </button>
           </li>

@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import Logo from '../components/Logo.vue';
 import { clearResetFlow, requestOtp, resetEmail, verifyOtp } from '../passwordReset';
+import { t } from '../i18n';
 
 const router = useRouter();
 
@@ -29,13 +30,13 @@ const submit = async () => {
   try {
     const result = await verifyOtp(resetEmail.value, code.value);
     if (result.ok !== true) {
-      error.value = result.error || 'Code invalide.';
+      error.value = result.error || t('auth.invalidCode');
       return;
     }
     router.push('/mot-de-passe-nouveau');
   } catch (err) {
     console.error('Erreur de verification du code :', err);
-    error.value = `Erreur : ${err.message || err}`;
+    error.value = t('auth.requestError', { message: err.message || err });
   } finally {
     loading.value = false;
   }
@@ -47,14 +48,14 @@ const resend = async () => {
   try {
     const result = await requestOtp(resetEmail.value);
     if (result.ok !== true) {
-      error.value = result.error || 'Envoi impossible.';
+      error.value = result.error || t('auth.resendImpossible');
       return;
     }
-    info.value = 'Un nouveau code a ete envoye.';
+    info.value = t('auth.resendSent');
     code.value = '';
   } catch (err) {
     console.error('Erreur de renvoi du code :', err);
-    error.value = `Erreur : ${err.message || err}`;
+    error.value = t('auth.requestError', { message: err.message || err });
   } finally {
     resending.value = false;
   }
@@ -75,23 +76,23 @@ onMounted(() => {
         <a class="auth-brand" href="/">
           <Logo />
           <span>
-            <strong>Prep Sant&eacute;</strong>
-            <small>Pr&eacute;paration aux Urgences</small>
+            <strong>{{ t('app.brand') }}</strong>
+            <small>{{ t('app.brandSubtitle') }}</small>
           </span>
         </a>
 
         <div class="auth-heading">
-          <p class="eyebrow mb-1">&Eacute;tape 2 sur 3</p>
-          <h1 id="otpTitle">Code de v&eacute;rification</h1>
+          <p class="eyebrow mb-1">{{ t('auth.step2') }}</p>
+          <h1 id="otpTitle">{{ t('auth.otpTitle') }}</h1>
           <p>
-            Saisissez le code &agrave; 6 chiffres envoy&eacute; par e-mail
-            <span v-if="maskedEmail"> &agrave; <strong>{{ maskedEmail }}</strong></span>.
+            {{ t('auth.otpSubtitle') }}
+            <span v-if="maskedEmail"> {{ t('auth.otpSubtitleTo', { email: '' }) }}<strong>{{ maskedEmail }}</strong></span>.
           </p>
         </div>
 
         <form class="auth-form" @submit.prevent="submit">
           <div>
-            <label class="form-label" for="otpCode">Code</label>
+            <label class="form-label" for="otpCode">{{ t('auth.code') }}</label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-key"></i></span>
               <input class="form-control text-center" id="otpCode" name="code" type="text"
@@ -105,14 +106,14 @@ onMounted(() => {
 
           <button class="btn btn-primary auth-submit" type="submit" :disabled="loading">
             <i class="bi" :class="loading ? 'bi-arrow-repeat' : 'bi-shield-check'"></i>
-            {{ loading ? 'Verification...' : 'Verifier le code' }}
+            {{ loading ? t('auth.verifying') : t('auth.verifyCode') }}
           </button>
         </form>
 
         <div class="auth-actions d-flex justify-content-between gap-2">
-          <RouterLink class="auth-link small" to="/mot-de-passe-oublie">Changer d&rsquo;adresse</RouterLink>
+          <RouterLink class="auth-link small" to="/mot-de-passe-oublie">{{ t('auth.changeEmail') }}</RouterLink>
           <button class="btn btn-link p-0 small" type="button" :disabled="resending" @click="resend">
-            {{ resending ? 'Envoi...' : 'Renvoyer le code' }}
+            {{ resending ? t('auth.sending') : t('auth.resendCode') }}
           </button>
         </div>
       </div>

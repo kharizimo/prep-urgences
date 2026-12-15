@@ -12,6 +12,7 @@ import { db } from '../../db'
 import { AUDIT_TABLES, getLastSuccessfulPush } from '../../sync'
 import { formatDateTimeLocal } from '../../datetime'
 import { runSyncCycle, syncStatus, syncError } from '../../boot'
+import { t } from '../../i18n'
 
 const pending = ref(false)
 const lastPushAt = computed(() => getLastSuccessfulPush())  // ISO UTC du dernier push réussi
@@ -46,12 +47,12 @@ onMounted(refreshPending)
 // manuel), on réévalue les écritures en attente.
 watch(syncStatus, refreshPending)
 
-const label = computed(() => ({
-  idle: 'Synchronisé',
-  pending: 'Synchroniser',
-  syncing: 'Synchro…',
-  synced: 'Synchronisé ✓',
-  error: 'Réessayer (échec)'
+const label = computed(() => t({
+  idle: 'sync.idle',
+  pending: 'sync.pending',
+  syncing: 'sync.syncing',
+  synced: 'sync.synced',
+  error: 'sync.error'
 }[state.value]))
 
 const color = computed(() => ({
@@ -68,7 +69,7 @@ const color = computed(() => ({
     class="btn btn-sm sync-btn"
     :class="color"
     type="button"
-    :title="errorMsg || (lastPushAt ? `Dernier push réussi : ${formatDateTimeLocal(lastPushAt)}` : 'Déclencher une synchronisation manuelle')"
+    :title="errorMsg || (lastPushAt ? t('sync.titleLast', { date: formatDateTimeLocal(lastPushAt) }) : t('sync.titleManual'))"
     :disabled="state === 'syncing'"
     @click="run"
   >

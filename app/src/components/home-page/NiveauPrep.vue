@@ -3,32 +3,33 @@
     <div class="card-body">
       <div class="d-flex align-items-start justify-content-between mb-3">
         <div>
-          <p class="text-secondary small mb-1">Niveau de pr&eacute;paration</p>
-          <h2 class="h5 mb-0">{{ selectedLevel }}</h2>
+          <p class="text-secondary small mb-1">{{ t('home.readinessLevel') }}</p>
+          <h2 class="h5 mb-0">{{ domainLabel('level', selectedLevel) }}</h2>
         </div>
         <span class="status-chip" :class="scoreStatus.class">{{ scoreStatus.label }}</span>
       </div>
       <div class="score-layout">
         <div
           class="score-ring"
-          :style="{ '--score': selectedScore, '--score-color': scoreStatus.color }"
-          :aria-label="`Score ${selectedLevel}`"
+          :style="{ '--score': selectedScorePercent, '--score-color': scoreStatus.color }"
+          :aria-label="t('home.scoreAria', { level: domainLabel('level', selectedLevel) })"
         >
-          <span>{{ selectedScore }}%</span>
+          <span>{{ selectedScoreDisplay }}</span>
         </div>
         <div class="score-copy">
-          <p class="mb-2">Score moyen des &eacute;valuations correspondant aux filtres s&eacute;lectionn&eacute;s.</p>
+          <p class="mb-2">{{ t('home.scoreDescription') }}</p>
           <div class="mini-grid">
             <button
               v-for="level in levels"
               :key="level"
               :class="['mini-score', statusForLevel(level).class, { active: level === selectedLevel }]"
               type="button"
+              :disabled="!hasScore(level)"
               :aria-pressed="level === selectedLevel"
               @click="selectLevel(level)"
             >
-              <span :style="{ color: statusForLevel(level).color }">{{ scoreForLevel(level) }}%</span>
-              <small>{{ level }}</small>
+              <span :style="{ color: statusForLevel(level).color }">{{ scoreLabel(level) }}</span>
+              <small>{{ domainLabel('level', level) }}</small>
             </button>
           </div>
         </div>
@@ -39,10 +40,11 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { db } from '../../db'
 import { useStore } from '../../store'
 import { useCurrentEvaluations } from '../../consolidation'
 import { useRefreshOnPull } from '../../refreshOnPull'
+import { loadScopedEvaluations, matchesProvinceFilter } from '../../scope'
+import { t, domainLabel } from '../../i18n'
 
 const store = useStore()
 const evaluations = ref([])
@@ -52,42 +54,62 @@ const levels = computed(() => store.CONSTANTES.niveau)
 // Ref computed : une seule évaluation courante par identité territoriale,
 // puis filtrage selon la sélection courante.
 const matchingEvaluations = useCurrentEvaluations(evaluations, evaluation =>
-  (!store.STATES.province || evaluation.province === store.STATES.province) &&
+  matchesProvinceFilter(evaluation, store.STATES.province) &&
   (!store.STATES.axe || evaluation.axe === store.STATES.axe) &&
   (!store.STATES.menace_id || String(evaluation.menace_id) === String(store.STATES.menace_id))
 )
 
+// Un score n'existe que si au moins une évaluation validée consolide ce
+// niveau. Sinon on retourne null (affiché « - », bouton désactivé).
 const scoreForLevel = level => {
   const scores = matchingEvaluations.value
     .filter(evaluation => evaluation.niveau === level)
     .map(evaluation => Number(evaluation.score))
     .filter(score => Number.isFinite(score))
 
-  if (scores.length === 0) return 0
+  if (scores.length === 0) return null
   return Math.round(scores.reduce((total, score) => total + score, 0) / scores.length)
 }
 
+const hasScore = level => scoreForLevel(level) !== null
+const scoreLabel = level => {
+  const score = scoreForLevel(level)
+  return score === null ? '-' : `${score}%`
+}
+
 const selectedScore = computed(() => scoreForLevel(selectedLevel.value))
+const selectedScoreDisplay = computed(() => selectedScore.value === null ? '-' : `${selectedScore.value}%`)
+const selectedScorePercent = computed(() => selectedScore.value ?? 0)
+
 const scoreState = score => {
-  if (score < 65) return { label: 'Alerte rouge', class: 'status-low', color: '#dc3545' }
-  if (score <= 85) return { label: 'Partiel', class: 'status-mid', color: '#ed8f03' }
-  return { label: 'Conforme', class: 'status-good', color: '#198754' }
+  if (score === null) return { label: t('home.band.none'), class: 'status-none', color: '#6c757d' }
+  if (score < 65) return { label: t('scoreBand.alert'), class: 'status-low', color: '#dc3545' }
+  if (score <= 85) return { label: t('scoreBand.partial'), class: 'status-mid', color: '#ed8f03' }
+  return { label: t('scoreBand.compliant'), class: 'status-good', color: '#198754' }
 }
 const scoreStatus = computed(() => scoreState(selectedScore.value))
 const statusForLevel = level => scoreState(scoreForLevel(level))
 
 const selectLevel = level => {
-  selectedLevel.value = level
+  if (hasScore(level)) selectedLevel.value = level
 }
 
-watch(levels, currentLevels => {
+// Sélection par défaut : premier niveau réellement évalué. Si le niveau
+// courant perd son score (changement de province / menace / axe), on bascule
+// sur le premier niveau évalué disponible.
+watch([levels, matchingEvaluations], () => {
+  const currentLevels = levels.value
   if (!currentLevels.includes(selectedLevel.value)) {
     selectedLevel.value = currentLevels[0] || ''
+    return
+  }
+  if (currentLevels.some(hasScore) && !hasScore(selectedLevel.value)) {
+    selectedLevel.value = currentLevels.find(hasScore) || currentLevels[0] || ''
   }
 }, { immediate: true })
 
 const load = async () => {
-  evaluations.value = await db.evaluations.toArray()
+  evaluations.value = await loadScopedEvaluations(store.currentUser)
 }
 
 onMounted(load)
@@ -115,6 +137,25 @@ useRefreshOnPull(load)
 .mini-score:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
+}
+
+/* Niveaux sans évaluation validée : visibles, désactivés, score « - ». */
+.mini-score:disabled {
+  background: #f8fafc;
+  box-shadow: none;
+  cursor: not-allowed;
+  opacity: .55;
+  transform: none;
+}
+
+.mini-score:disabled:hover {
+  box-shadow: none;
+  transform: none;
+}
+
+.status-chip.status-none {
+  background: #eef1f5;
+  color: #6c757d;
 }
 
 .mini-score span,

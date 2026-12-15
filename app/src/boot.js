@@ -23,17 +23,18 @@
 //  d'affichage. Voir src/auth.js et src/usersApi.js.
 // ---------------------------------------------------------------
 import { ref } from 'vue'
-import { db, loadSeedCore, loadFixtures, ensureSyncFields, ensureAiresLoaded, ensureEssLoaded } from './db'
+import { db, loadSeedCore, loadFixtures, ensureSyncFields, ensureLocalReset, ensureAiresLoaded, ensureEssLoaded } from './db'
 import { detectTimezone } from './datetime'
 import { pushPending, pull, withSyncLock, flushPendingPurge, purgeExcludedTables } from './sync'
+import { t } from './i18n'
 
 // Fuseau horaire local détecté (réactif — consommable par les vues).
 export const localTimezone = ref(detectTimezone())
 
 export const AUDITABLE_ALL = [
     'provinces', 'zones_sante', 'aires_sante',
-    'ess', 'menaces', 'piliers', 'exigences',
-    'evaluations', 'evaluation_piliers', 'evaluation_exigences',
+    'ess', 'menaces', 'piliers', 'exigences', 'questions',
+    'evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions',
     'users'
 ]
 
@@ -51,6 +52,8 @@ const readTimezone = () => {
 export const loadLocalData = async () => {
     await db.open()
     await db.transaction('rw', AUDITABLE_ALL, async tx => {
+        // 0. Réinitialisation unique de la base locale demandée
+        await ensureLocalReset(tx)
         // 1. coeur de la hiérarchie sanitaire (provinces → zones)
         await loadSeedCore(tx)
         // 2. menaces (référentiel fixtures) puis évaluations auditées
@@ -116,7 +119,7 @@ export const backgroundSync = () => {
             return {
                 purge: purgeResult,
                 push: pushResult,
-                pull: { ok: false, error: 'pull ignoré : timeout du push (connexion instable)' },
+                pull: { ok: false, error: t('errors.pushTimeoutSkipped') },
                 excludeTables
             }
         }
@@ -158,11 +161,11 @@ export const runSyncCycle = () => {
             // Des lignes envoyées mais non confirmées par le serveur sont une
             // perte de données silencieuse : on la rend visible sur le bouton.
             if (!failure && res?.push?.unconfirmed > 0) {
-                failure = { ok: false, error: `${res.push.unconfirmed} enregistrement(s) non confirmé(s) par le serveur` }
+                failure = { ok: false, error: t('errors.unconfirmed', { count: res.push.unconfirmed }) }
             }
             if (failure) {
                 syncStatus.value = 'error'
-                syncError.value = String(failure.error || 'synchronisation incomplète')
+                syncError.value = String(failure.error || t('errors.incompleteSync'))
             } else {
                 syncStatus.value = 'synced'
             }

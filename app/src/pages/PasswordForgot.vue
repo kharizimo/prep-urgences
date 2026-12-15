@@ -4,6 +4,7 @@ import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import Logo from '../components/Logo.vue';
 import { requestOtp } from '../passwordReset';
+import { t } from '../i18n';
 
 const router = useRouter();
 
@@ -21,7 +22,7 @@ const submit = async () => {
   try {
     const result = await requestOtp(email.value);
     if (result.ok !== true) {
-      error.value = result.error || 'Demande impossible.';
+      error.value = result.error || t('auth.requestImpossible');
       return;
     }
     // Serveur sans SMTP : le code est renvoye pour que le flux reste
@@ -29,13 +30,13 @@ const submit = async () => {
     if (result.dev_code) {
       devCode.value = result.dev_code;
     }
-    info.value = result.message || 'Un code vient d\u2019\u00eatre envoy\u00e9.';
+    info.value = result.message || t('auth.codeSent');
     // L'API ne dit jamais si le compte existe (anti-enumeration) :
     // on enchaîne donc toujours sur la saisie du code.
     router.push('/mot-de-passe-otp');
   } catch (err) {
     console.error('Erreur de demande de code :', err);
-    error.value = `Erreur : ${err.message || err}`;
+    error.value = t('auth.requestError', { message: err.message || err });
   } finally {
     loading.value = false;
   }
@@ -49,20 +50,20 @@ const submit = async () => {
         <a class="auth-brand" href="/">
           <Logo />
           <span>
-            <strong>Prep Sant&eacute;</strong>
-            <small>Pr&eacute;paration aux Urgences</small>
+            <strong>{{ t('app.brand') }}</strong>
+            <small>{{ t('app.brandSubtitle') }}</small>
           </span>
         </a>
 
         <div class="auth-heading">
-          <p class="eyebrow mb-1">R&eacute;cup&eacute;ration du compte</p>
-          <h1 id="forgotTitle">Mot de passe oubli&eacute; ?</h1>
-          <p>Saisissez l&rsquo;adresse e-mail de votre compte : nous vous enverrons un code de v&eacute;rification.</p>
+          <p class="eyebrow mb-1">{{ t('auth.recoveryEyebrow') }}</p>
+          <h1 id="forgotTitle">{{ t('auth.forgotTitle') }}</h1>
+          <p>{{ t('auth.forgotSubtitle') }}</p>
         </div>
 
         <form class="auth-form" @submit.prevent="submit">
           <div>
-            <label class="form-label" for="forgotEmail">Email</label>
+            <label class="form-label" for="forgotEmail">{{ t('auth.email') }}</label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-envelope"></i></span>
               <input class="form-control" id="forgotEmail" name="email" type="email" autocomplete="email"
@@ -73,7 +74,7 @@ const submit = async () => {
           <div v-if="info" class="alert alert-info py-2" role="status">
             {{ info }}
             <div v-if="devCode" class="mt-2">
-              <strong>Mode local (aucun SMTP configur&eacute;)</strong> &mdash; votre code :
+              <strong>{{ t('auth.localMode') }}</strong> &mdash; {{ t('auth.yourCode') }}
               <code class="fs-5">{{ devCode }}</code>
             </div>
           </div>
@@ -82,12 +83,12 @@ const submit = async () => {
 
           <button class="btn btn-primary auth-submit" type="submit" :disabled="loading">
             <i class="bi" :class="loading ? 'bi-arrow-repeat' : 'bi-send'"></i>
-            {{ loading ? 'Envoi...' : 'Envoyer le code' }}
+            {{ loading ? t('auth.sending') : t('auth.sendCode') }}
           </button>
         </form>
 
         <p class="auth-switch text-center mb-0">
-          <RouterLink class="auth-link" to="/login">Retour &agrave; la connexion</RouterLink>
+          <RouterLink class="auth-link" to="/login">{{ t('auth.backToLogin') }}</RouterLink>
         </p>
       </div>
     </section>

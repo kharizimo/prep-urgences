@@ -32,6 +32,7 @@
 import { db, ensureAiresLoaded, ensureEssLoaded } from './db'
 import { AUDIT_TABLES } from './sync'
 import { nowUTCISO } from './datetime'
+import { t } from './i18n'
 
 export const BACKUP_FORMAT = 'prep-urgences-backup'
 export const BACKUP_VERSION = 1
@@ -59,8 +60,10 @@ export const FOREIGN_KEYS = [
   ['ess', 'aire_sante_id', 'aires_sante'],
   ['piliers', 'menace_id', 'menaces'],
   ['exigences', 'pilier_id', 'piliers'],
+  ['questions', 'exigence_id', 'exigences'],
   ['evaluation_piliers', 'evaluation_id', 'evaluations'],
-  ['evaluation_exigences', 'evaluation_pilier_id', 'evaluation_piliers']
+  ['evaluation_exigences', 'evaluation_pilier_id', 'evaluation_piliers'],
+  ['evaluation_questions', 'exigence_id', 'evaluation_exigences']
 ]
 
 const isTable = name => BACKUP_TABLES.includes(name)
@@ -111,13 +114,13 @@ export const downloadJson = (filename, payload) => {
 
 export const readBackupFile = file =>
   new Promise((resolve, reject) => {
-    if (!file) return reject(new Error('aucun fichier sélectionné'))
-    if (file.size > 200 * 1024 * 1024) return reject(new Error('fichier trop volumineux (> 200 Mo)'))
+    if (!file) return reject(new Error(t('errors.noFile')))
+    if (file.size > 200 * 1024 * 1024) return reject(new Error(t('errors.fileTooLarge')))
     const reader = new FileReader()
-    reader.onerror = () => reject(reader.error || new Error('lecture impossible'))
+    reader.onerror = () => reject(reader.error || new Error(t('errors.readImpossible')))
     reader.onload = () => {
       try { resolve(JSON.parse(String(reader.result))) }
-      catch { reject(new Error('contenu JSON invalide')) }
+      catch { reject(new Error(t('errors.invalidJson'))) }
     }
     reader.readAsText(file)
   })
@@ -125,13 +128,16 @@ export const readBackupFile = file =>
 // Accepte : le format courant ({format, tables}), les anciens fichiers
 // « Remote » ({local} ou {serveur}) et un simple {table: [rows]}.
 export const normalizeBackup = payload => {
-  if (!payload || typeof payload !== 'object') return { ok: false, error: 'objet JSON attendu' }
+  if (!payload || typeof payload !== 'object') return { ok: false, error: t('errors.jsonObjectExpected') }
 
   if (payload.format && payload.format !== BACKUP_FORMAT) {
-    return { ok: false, error: `format de sauvegarde inconnu : ${payload.format}` }
+    return { ok: false, error: t('errors.unknownFormat', { format: payload.format }) }
   }
   if (payload.version != null && Number(payload.version) > BACKUP_VERSION) {
-    return { ok: false, error: `sauvegarde en version ${payload.version}, application en version ${BACKUP_VERSION}` }
+    return {
+      ok: false,
+      error: t('errors.versionMismatch', { file: payload.version, app: BACKUP_VERSION })
+    }
   }
 
   let source = null
@@ -163,12 +169,12 @@ export const normalizeBackup = payload => {
   }
 
   if (!Object.keys(rows).length) {
-    return { ok: false, error: 'aucune table exploitable dans le fichier' }
+    return { ok: false, error: t('errors.noTable') }
   }
   if (unknown.length) {
     return {
       ok: false,
-      error: `tables inconnues dans le fichier (refusées) : ${unknown.join(', ')}`
+      error: t('errors.unknownTables', { tables: unknown.join(', ') })
     }
   }
   return { ok: true, source, exportedAt: payload.exportedAt || null, tables: rows }
@@ -227,7 +233,7 @@ export const inspectBackup = ({ tables }) => {
 export const importBackup = async ({ tables }, { tables: wanted, propagate = false, skipDeleted = true } = {}) => {
   const order = (wanted?.length ? wanted : Object.keys(tables))
     .filter(name => isTable(name) && tables[name]?.length)
-  if (!order.length) return { ok: false, error: 'aucune table à importer' }
+  if (!order.length) return { ok: false, error: t('errors.noTableImport') }
 
   const syncStatus = propagate ? 'pending_update' : 'synced'
   const applied = {}

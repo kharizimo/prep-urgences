@@ -3,7 +3,9 @@ import { ref } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import Logo from '../components/Logo.vue';
 import { useStore } from '../store';
+import { initialPull } from '../boot';
 import { clearResetFlow } from '../passwordReset';
+import { t } from '../i18n';
 
 const store = useStore();
 const router = useRouter();
@@ -28,16 +30,22 @@ const submit = async () => {
   try {
     const result = await store.login(email.value, password.value);
     if (result.ok !== true) {
-      error.value = result.error || 'Identifiants incorrects.';
+      error.value = result.error || t('auth.invalidCredentials');
       return;
     }
-    // La synchronisation est pilotée par main.js : pull initial au lancement,
-    // puis cycle push/pull toutes les 120 s une fois l'application active.
+    // Le jeton vient d'être créé : on peut rapatrier les données autorisées
+    // avant d'afficher le tableau de bord. Un échec réseau ne bloque pas la
+    // connexion, l'ordonnanceur réessaiera.
+    try {
+      await initialPull();
+    } catch (err) {
+      console.error('[sync] pull initial après connexion :', err);
+    }
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
     router.push(redirect);
   } catch (err) {
     console.error('Erreur de connexion :', err);
-    error.value = `Erreur de connexion : ${err.message || err}`;
+    error.value = t('auth.connectionError', { message: err.message || err });
   } finally {
     loading.value = false;
   }
@@ -51,26 +59,26 @@ const submit = async () => {
         <a class="auth-brand" href="/">
           <Logo />
           <span>
-            <strong>Prep Sant&eacute;</strong>
-            <small>Pr&eacute;paration aux Urgences</small>
+            <strong>{{ t('app.brand') }}</strong>
+            <small>{{ t('app.brandSubtitle') }}</small>
           </span>
         </a>
 
         <div class="auth-heading">
-          <p class="eyebrow mb-1">Connexion</p>
+          <p class="eyebrow mb-1">{{ t('auth.loginEyebrow') }}</p>
           <div class="partner-block">
             <marquee>
-              <img v-for="(t,k) in partnerList" :src="t">
-              <img v-for="(t,k) in partnerList" :src="t">
+              <img v-for="(partner, k) in partnerList" :key="`a-${k}`" :src="partner" alt="">
+              <img v-for="(partner, k) in partnerList" :key="`b-${k}`" :src="partner" alt="">
             </marquee>
           </div>
-          <h1 v-show="false" id="loginTitle">Acc&eacute;der au dashboard</h1>
-          <p v-show="false">Connectez-vous pour suivre les &eacute;valuations, les menaces et la progression des scores.</p>
+          <h1 v-show="false" id="loginTitle">{{ t('auth.loginTitle') }}</h1>
+          <p v-show="false">{{ t('auth.loginSubtitle') }}</p>
         </div>
 
         <form class="auth-form" @submit.prevent="submit">
           <div>
-            <label class="form-label" for="loginEmail">Email</label>
+            <label class="form-label" for="loginEmail">{{ t('auth.email') }}</label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-envelope"></i></span>
               <input class="form-control" id="loginEmail" name="email" type="email" autocomplete="email"
@@ -80,26 +88,26 @@ const submit = async () => {
 
           <div>
             <div class="d-flex align-items-center justify-content-between gap-2">
-              <label class="form-label" for="loginPassword">Mot de passe</label>
-              <RouterLink class="auth-link small" to="/mot-de-passe-oublie">Mot de passe oubli&eacute; ?</RouterLink>
+              <label class="form-label" for="loginPassword">{{ t('auth.password') }}</label>
+              <RouterLink class="auth-link small" to="/mot-de-passe-oublie">{{ t('auth.forgot') }}</RouterLink>
             </div>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-lock"></i></span>
               <input class="form-control" id="loginPassword" name="password" type="password"
-                autocomplete="current-password" placeholder="Votre mot de passe" v-model="password" required>
+                autocomplete="current-password" :placeholder="t('auth.passwordPlaceholder')" v-model="password" required>
             </div>
           </div>
 
           <div class="form-check">
             <input class="form-check-input" type="checkbox" value="1" id="rememberSession" v-model="remember">
-            <label class="form-check-label" for="rememberSession">Garder la session ouverte</label>
+            <label class="form-check-label" for="rememberSession">{{ t('auth.remember') }}</label>
           </div>
 
           <div v-if="error" class="alert alert-danger py-2" role="alert">{{ error }}</div>
 
           <button class="btn btn-primary auth-submit" type="submit" :disabled="loading">
             <i class="bi" :class="loading ? 'bi-arrow-repeat' : 'bi-box-arrow-in-right'"></i>
-            {{ loading ? 'Connexion...' : 'Se connecter' }}
+            {{ loading ? t('auth.loggingIn') : t('auth.login') }}
           </button>
         </form>
 

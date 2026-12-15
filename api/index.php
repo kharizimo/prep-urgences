@@ -1,32 +1,18 @@
 <?php
 // ---------------------------------------------------------------
-// CORS — plusieurs origines autorisees
+// CORS — acces depuis n'importe quel serveur
 // ---------------------------------------------------------------
-//   Les origines autorisees sont listees dans config.ini
-//   ([common] allowed_origins[], une par ligne), en plus des motifs
-//   internes : localhost/LAN, file:// ("null"), *.digi-maturity.com
-//   et la meme origine que l'API. Voir cors.php.
-//   On reflechit l'origine exacte qui a fait la demande (avec
-//   Vary: Origin). En l'absence d'Origin (curl/postman), aucun
-//   en-tete permissif n'est envoye.
+//   cors_apply() reflechit l'origine de la demande dans
+//   Access-Control-Allow-Origin (avec Vary: Origin), et accepte par
+//   defaut toutes les origines ([common] allow_any_origin=true dans
+//   config.ini). Le preflight OPTIONS est repondu plus bas. Voir
+//   cors.php pour le detail et la liste blanche de secours.
 require_once __DIR__ . '/cors.php';
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-if ($origin !== '') {
-    header('Vary: Origin');
-    $allowedOrigin = cors_allowed_origin(
-        $origin,
-        cors_read_allowed_origins(__DIR__ . '/config.ini'),
-        $_SERVER['HTTP_HOST'] ?? ''
-    );
-    if ($allowedOrigin !== null) {
-        header('Access-Control-Allow-Origin: ' . $allowedOrigin);
-    }
-}
-// Si aucune origine envoyée (curl/postman/server-to-server), on ne pose pas
-// d'en-tête CORS (ce n'est pas requis et évite un fallback trop large).
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Requested-With');
-header('Access-Control-Max-Age: 86400');
+cors_apply(
+    $_SERVER['HTTP_ORIGIN'] ?? '',
+    $_SERVER['HTTP_HOST'] ?? '',
+    __DIR__ . '/config.ini'
+);
 
 // Réponse aux pré-vérifications CORS (requêtes OPTIONS envoyées par le navigateur)
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -41,13 +27,25 @@ require_once("auth.php");
 require_once("users.php");
 require_once("password.php");
 
+$_c = $_GET['c'] ?? 'home';
+$_action = $_GET['action'] ?? '';
+
+// Pages autonomes de diagnostic / installation (HTML ou JSON selon la requête).
+// On les inclut avant le mode "API JSON" car elles gèrent elles-mêmes leurs
+// en-têtes, leur format de réponse et n'exigent pas d'authentification.
+if ($_c === 'health') {
+    require_once __DIR__ . '/health.php';
+    exit;
+}
+if ($_c === 'install') {
+    require_once __DIR__ . '/install.php';
+    exit;
+}
+
 header('Content-Type: application/json; charset=utf-8');
 // Les réponses de synchronisation ne doivent jamais être servies depuis un
 // cache navigateur/proxy : un pull mis en cache renverrait des données périmées.
 header('Cache-Control: no-store');
-
-$_c = $_GET['c'] ?? 'home';
-$_action = $_GET['action'] ?? '';
 
 // Corps JSON unique, lu une seule fois et transmis aux controleurs :
 // un POST peut porter ses parametres dans le corps (usage normal) ou
@@ -67,14 +65,29 @@ $auth = new AuthApi($db);
 $users = new UsersApi($db, $auth);
 $password = new PasswordApi($db, $auth);
 
+// Routes de donnees : authentification obligatoire. Le role et la
+// province de l'acteur sont ensuite appliques par SyncApi (pull filtre,
+// push controle). Les routes d'export/purge restent reservees aux
+// profils ayant `remote.view` (Master, Admin).
+$serverUser = null;
+if (in_array($_c, ['sync', 'evaluations', 'admin'], true)) {
+    $guard = $auth->require($_c === 'admin' ? 'remote.view' : null);
+    if (!$guard['ok']) {
+        http_response_code($guard['code'] === 'unauthenticated' ? 401 : 403);
+        echo json_encode($guard);
+        exit;
+    }
+    $serverUser = $guard['user'];
+}
+
 try {
     if ($_c === 'sync') {
         switch ($_action) {
             case 'push':
-                $result = $sync->push();
+                $result = $sync->push($serverUser);
                 break;
             case 'pull':
-                $result = $sync->pull();
+                $result = $sync->pull($serverUser);
                 break;
             case 'status':
                 $result = $sync->status();
@@ -151,10 +164,10 @@ try {
     } elseif ($_c === 'evaluations') {
         switch ($_action) {
             case 'validated':
-                $result = $sync->evaluationsValidated();
+                $result = $sync->evaluationsValidated($serverUser);
                 break;
             case 'consolidation':
-                $result = $sync->consolidation(filter_var($_GET['detail'] ?? false, FILTER_VALIDATE_BOOL));
+                $result = $sync->consolidation(filter_var($_GET['detail'] ?? false, FILTER_VALIDATE_BOOL), $serverUser);
                 break;
             default:
                 $result = ['ok' => false, 'error' => "action inconnue : {$_action}"];

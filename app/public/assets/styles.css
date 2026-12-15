@@ -1102,6 +1102,39 @@ main .card-body {
   font-size: .96rem;
 }
 
+.requirement-questions {
+  border-top: 1px dashed #dbe4f0;
+  padding-top: .75rem;
+}
+
+.questions-toggle {
+  align-items: center;
+  display: inline-flex;
+  gap: .35rem;
+  font-size: .78rem;
+  font-weight: 700;
+}
+
+.question-table th {
+  color: var(--muted);
+  font-size: .72rem;
+  text-transform: uppercase;
+}
+
+.question-table .question-code {
+  width: 90px;
+}
+
+.question-table .question-action {
+  width: 90px;
+}
+
+.question-table .form-check-input {
+  cursor: pointer;
+  height: 1.15rem;
+  width: 1.15rem;
+}
+
 .response-toggle {
   background: var(--surface);
   border: 1px solid var(--border);

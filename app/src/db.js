@@ -99,7 +99,8 @@ const stampOnUpdate = (obj, modifications) => {
 
 const auditables = [
     'provinces', 'zones_sante', 'aires_sante', 'ess',
-    'menaces', 'piliers', 'exigences', 'evaluations', 'evaluation_piliers', 'evaluation_exigences',
+    'menaces', 'piliers', 'exigences', 'questions',
+    'evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions',
     'users'
 ];
 
@@ -135,40 +136,16 @@ const softDelete = async (table, id, extra = {}) => {
     return key;
 };
 
-const loadFixtures = async transaction => {
-    const t0 = performance.now();
-    const count = await transaction.table('menaces').count();
-    if (count > 0) return;
+// Version de réinitialisation de la base locale : lorsque cette clé change,
+// loadLocalData() vide une seule fois les tables locales d'IndexedDB pour
+// repartir proprement à partir du serveur (`api/db/seed.sql`) et du seed sanitaire.
+const LOCAL_RESET_KEY = 'prep-urgences.localResetVersion';
+const LOCAL_RESET_VERSION = '2026-12-12-seed-sql-v1';
 
-    const menaces = fixtures.map(({ menace }) => menace);
-    const piliers = fixtures
-        .flatMap(({ piliers }) => piliers)
-        .map(pilier => ({ ...pilier, niveau: niveauPilierMveRapide(pilier) ?? pilier.niveau ?? '' }));
-    const exigences = fixtures.flatMap(({ exigences }) => exigences);
-
-
-    await transaction.table('menaces').bulkPut(menaces);
-    await transaction.table('piliers').bulkPut(piliers);
-    await transaction.table('exigences').bulkPut(exigences);
-
-    // Fixtures injectées : préparées pour la synchronisation avec une date
-    // de synchronisation (sync_date) et le statut 'pending_update', afin que
-    // l'API mette à jour ces enregistrements de référence.
-    const stampForSync = async tableName => {
-        await transaction.table(tableName).toCollection().modify(row => {
-            row.sync_date = row.sync_date || nowUTC();
-            row.sync_status = 'pending_update';
-        });
-    };
-    await stampForSync('menaces');
-    await stampForSync('piliers');
-    await stampForSync('exigences');
-
-    await transaction.table('evaluations').clear();
-    await transaction.table('evaluation_piliers').clear();
-    await transaction.table('evaluation_exigences').clear();
-    console.log(`[fixtures] done ${(performance.now() - t0).toFixed(0)}ms`);
-};
+// Le référentiel (menaces, piliers, exigences, questions) provient désormais
+// du serveur (`api/db/seed.sql`) via `initialPull()` : on ne réinjecte plus
+// les anciennes fixtures JSON avec d'autres UUIDs.
+const loadFixtures = async () => {};
 
 // ---------------------------------------------------------------
 // FIXTURES HIÉRARCHIQUES — provinces → zones de santé → aires de
@@ -368,6 +345,86 @@ db.version(8).stores({
     piliers: 'id, lib, menace_id,niveau,create_at,update_at,sync_status,deleted',
     evaluation_piliers: 'id, evaluation_id, pilier_id, code, niveau, score,create_at,update_at,sync_status,deleted'
 }).upgrade(migrateNiveaux);
+
+// V9/V10/V11 : questions du référentiel (rattachées à une exigence) et réponses
+// de ces questions pour chaque exigence évaluée.
+//   questions            : id, lib, exigence_id (ID de `exigences`)
+//   evaluation_questions : id, lib, statut (booléen), exigence_id (ID de `evaluation_exigences`).
+// NB : `statut` n'est PAS indexé : IndexedDB n'accepte pas les booléens
+// comme clé d'index.
+const migrateEvaluationQuestionsExigenceId = async transaction => {
+    const questionsTable = transaction.table('questions');
+    await questionsTable.toCollection().modify(q => {
+        delete q.code;
+    });
+
+    const evalQuestionsTable = transaction.table('evaluation_questions');
+    const rows = await evalQuestionsTable.toArray();
+    if (!rows.length) return;
+
+    const evalExigences = await transaction.table('evaluation_exigences').toArray();
+    const evalPiliers = await transaction.table('evaluation_piliers').toArray();
+    const evalIdByPilierId = Object.fromEntries(evalPiliers.map(p => [String(p.id), String(p.evaluation_id)]));
+    const evalExigenceIdSet = new Set(evalExigences.map(ee => String(ee.id)));
+    const evalExigenceByEvalAndRef = new Map();
+    for (const ee of evalExigences) {
+        const evalId = evalIdByPilierId[String(ee.evaluation_pilier_id)];
+        if (evalId && ee.exigence_id) {
+            evalExigenceByEvalAndRef.set(`${evalId}|${ee.exigence_id}`, String(ee.id));
+        }
+    }
+
+    await evalQuestionsTable.toCollection().modify(q => {
+        if (!evalExigenceIdSet.has(String(q.exigence_id)) && q.evaluation_id && q.exigence_id) {
+            const mapped = evalExigenceByEvalAndRef.get(`${q.evaluation_id}|${q.exigence_id}`);
+            if (mapped) q.exigence_id = mapped;
+        }
+        delete q.evaluation_id;
+        delete q.code;
+    });
+};
+
+db.version(9).stores({
+    questions: 'id, exigence_id, create_at, update_at, sync_status, deleted',
+    evaluation_questions: 'id, exigence_id, create_at, update_at, sync_status, deleted'
+}).upgrade(migrateEvaluationQuestionsExigenceId);
+
+db.version(10).stores({
+    questions: 'id, exigence_id, create_at, update_at, sync_status, deleted',
+    evaluation_questions: 'id, exigence_id, create_at, update_at, sync_status, deleted'
+}).upgrade(migrateEvaluationQuestionsExigenceId);
+
+db.version(11).stores({
+    questions: 'id, exigence_id, create_at, update_at, sync_status, deleted',
+    evaluation_questions: 'id, exigence_id, create_at, update_at, sync_status, deleted'
+}).upgrade(migrateEvaluationQuestionsExigenceId);
+
+// V12 : purge des tables locales IndexedDB pour repartir proprement à partir
+// des données `seed.sql` du serveur.
+const resetLocalTablesForSeed = async transaction => {
+    for (const name of [
+        'menaces', 'piliers', 'exigences', 'questions',
+        'evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions',
+        'provinces', 'zones_sante', 'aires_sante', 'ess'
+    ]) {
+        await transaction.table(name).clear();
+    }
+};
+
+db.version(12).stores({
+    questions: 'id, exigence_id, create_at, update_at, sync_status, deleted',
+    evaluation_questions: 'id, exigence_id, create_at, update_at, sync_status, deleted'
+}).upgrade(resetLocalTablesForSeed);
+
+export const ensureLocalReset = async transaction => {
+    try {
+        if (localStorage.getItem(LOCAL_RESET_KEY) === LOCAL_RESET_VERSION) return;
+        await resetLocalTablesForSeed(transaction);
+        localStorage.setItem(LOCAL_RESET_KEY, LOCAL_RESET_VERSION);
+    } catch {
+        // stockage indisponible : la migration V12 a déjà vidé les tables
+    }
+};
 
 // Branche les hooks d'audit sur une table.
 // IMPORTANT : à faire APRÈS db.version(...).stores(...) car db.table(nom)

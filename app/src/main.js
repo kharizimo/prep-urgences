@@ -6,6 +6,7 @@ import App from './App.vue'
 import { boot, startReferenceLoad, initialPull, runSyncCycle } from './boot'
 import { startSyncScheduler } from './sync'
 import { useStore } from './store'
+import { applyDocumentLocale } from './i18n'
 
 // ---------------------------------------------------------------
 // DEMARRAGE — séquence organisée (voir src/boot.js)
@@ -25,6 +26,8 @@ const releasePreloader = () => {
 }
 
 const start = async () => {
+  // Langue enregistrée (ou français par défaut) appliquée avant tout rendu.
+  applyDocumentLocale()
   try {
     await boot()
   } catch (err) {
@@ -56,10 +59,15 @@ const start = async () => {
 
   // NIVEAU 1 — pull initial : PULL UNIQUEMENT, attendu avant de libérer le
   // préchargeur (l'« attente de chargement des données » est prévu à cet effet).
-  try {
-    await initialPull()
-  } catch (err) {
-    console.error(`[sync] pull initial : ${err}`)
+  // Les routes de synchronisation étant authentifiées, un visiteur non
+  // connecté ne doit pas déclencher un 401 au démarrage : le pull initial
+  // est rejoué après la connexion (Login.vue).
+  if (store.isLoggedIn) {
+    try {
+      await initialPull()
+    } catch (err) {
+      console.error(`[sync] pull initial : ${err}`)
+    }
   }
 
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -76,7 +84,9 @@ const start = async () => {
   // après un timeout de 45 s (connexion instable), on attend bien 120 s
   // avant la prochaine tentative. runSyncCycle() tient l'état du bouton du
   // footer à jour : la synchro automatique est visible pendant le processus.
-  startSyncScheduler(() => runSyncCycle())
+  // Sans session ouverte, les routes de synchronisation refuseraient chaque
+  // cycle : l'ordonnanceur attend donc une connexion pour travailler.
+  startSyncScheduler(() => (store.isLoggedIn ? runSyncCycle() : Promise.resolve()))
 
   // La session locale n'est qu'un cache d'affichage : on demande au
   // serveur de confirmer que le jeton est toujours valable (mot de

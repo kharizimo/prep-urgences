@@ -24,13 +24,15 @@
 import { ref } from 'vue'
 import { call } from './authApi'
 import { MIN_PASSWORD_LENGTH } from './auth'
+import { t } from './i18n'
 
 // Adresse en cours de procedure (jamais persistee).
 export const resetEmail = ref('')
 // Jeton delivre par l'API a l'etape 2.
 export const resetToken = ref('')
 
-const NETWORK_ERROR = 'Serveur indisponible. La réinitialisation par e-mail nécessite un accès à la base en ligne.'
+// Résolu à l'appel : la langue peut changer sans recharger le module.
+const networkError = () => t('errors.networkReset')
 
 // L'e-mail est normalise comme sur le serveur : c'est la cle de toute
 // la procedure, elle doit etre identique a chaque etape.
@@ -40,15 +42,15 @@ const normalize = email => String(email ?? '').trim().toLowerCase()
 // Convention de reponse de l'API : { ok:true, … } | { ok:false, error }.
 const callPassword = async (action, body) => {
   const result = await call('password', action, { auth: false, body })
-  return result.network ? { ok: false, error: NETWORK_ERROR } : result
+  return result.network ? { ok: false, error: networkError() } : result
 }
 
 // Etape 1 : demande d'envoi du code.
 export const requestOtp = async email => {
   const address = normalize(email)
-  if (!address) return { ok: false, error: 'Saisissez votre adresse e-mail.' }
+  if (!address) return { ok: false, error: t('errors.emailRequired') }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
-    return { ok: false, error: 'Adresse e-mail invalide.' }
+    return { ok: false, error: t('errors.emailInvalid') }
   }
 
   const result = await callPassword('request', { email: address })
@@ -65,8 +67,8 @@ export const requestOtp = async email => {
 export const verifyOtp = async (email, code) => {
   const address = normalize(email) || resetEmail.value
   const digits = String(code ?? '').replace(/\D+/g, '')
-  if (!address) return { ok: false, error: 'Session expirée, recommencez la procédure.' }
-  if (digits.length !== 6) return { ok: false, error: 'Le code comporte 6 chiffres.' }
+  if (!address) return { ok: false, error: t('errors.resetSessionExpired') }
+  if (digits.length !== 6) return { ok: false, error: t('errors.codeLength') }
 
   const result = await callPassword('verify', { email: address, code: digits })
   if (result.ok) {
@@ -85,14 +87,14 @@ export const applyNewPassword = async (email, password, confirmation) => {
   const address = normalize(email) || resetEmail.value
   const token = resetToken.value
 
-  if (!address) return { ok: false, error: 'Session expirée, recommencez la procédure.' }
-  if (!token) return { ok: false, error: 'Session expirée, recommencez la procédure.' }
-  if (!password) return { ok: false, error: 'Le mot de passe est requis.' }
+  if (!address) return { ok: false, error: t('errors.resetSessionExpired') }
+  if (!token) return { ok: false, error: t('errors.resetSessionExpired') }
+  if (!password) return { ok: false, error: t('errors.passwordRequired') }
   if (password.length < MIN_PASSWORD_LENGTH) {
-    return { ok: false, error: `Le mot de passe doit contenir au moins ${MIN_PASSWORD_LENGTH} caractères.` }
+    return { ok: false, error: t('errors.passwordMin', { count: MIN_PASSWORD_LENGTH }) }
   }
   if (password !== confirmation) {
-    return { ok: false, error: 'Les deux mots de passe ne correspondent pas.' }
+    return { ok: false, error: t('errors.passwordMismatch') }
   }
 
   const result = await callPassword('apply', {

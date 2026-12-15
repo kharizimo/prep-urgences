@@ -1,4 +1,5 @@
-<script setup>
+﻿<script setup>
+import { t, domainLabel } from '../../i18n'
 const model = defineModel()
 const statut = defineModel('statut')
 defineProps({ code: String })
@@ -16,7 +17,7 @@ const selectCote = cote => {
 </script>
 
 <template>
-  <div class="response-toggle btn-group" role="group" :aria-label="`Cote ${code || ''} N/A ou de 1 à 5`">
+  <div class="response-toggle btn-group" role="group" :aria-label="t('detail.coteAria', { code: code || '' })">
     <input
       :checked="model === null && statut === ''"
       type="radio"
@@ -26,7 +27,7 @@ const selectCote = cote => {
       autocomplete="off"
       @change="selectNA"
     >
-    <label class="btn btn-outline-secondary" :for="`${key}_na`">N/A</label>
+    <label class="btn btn-outline-secondary" :for="`${key}_na`">{{ domainLabel('statut', '') }}</label>
 
     <template v-for="cote in 5" :key="cote">
       <input

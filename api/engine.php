@@ -10,8 +10,9 @@
 //     Content-Type: application/json
 //     Body : { <table>: [ <enregistrements...>, ... ], ... }
 //            (provinces, zones_sante, aires_sante, ess, menaces,
-//             piliers, exigences, evaluations,
-//             evaluation_piliers, evaluation_exigences)
+//             piliers, exigences, questions, evaluations,
+//             evaluation_piliers, evaluation_exigences,
+//             evaluation_questions)
 //
 //   Règles appliquées (miroir de src/db.js) :
 //     - Chaque enregistrement porte id + create_at, update_at,
@@ -133,6 +134,20 @@ class SyncApi
                 ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci",
                 'cols' => ['id', 'pilier_id', 'code', 'lib', 'description', 'create_at', 'update_at', 'sync_status', 'deleted']
             ],
+            'questions' => [
+                'create' => "create table if not exists `questions` (
+                    id varchar(64) not null,
+                    lib text,
+                    exigence_id varchar(64),
+                    create_at varchar(32),
+                    update_at varchar(32),
+                    sync_status varchar(24) not null default 'synced',
+                    deleted tinyint(1) not null default 0,
+                    primary key (id),
+                    key idx_questions_exigence (exigence_id)
+                ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci",
+                'cols' => ['id', 'lib', 'exigence_id', 'create_at', 'update_at', 'sync_status', 'deleted']
+            ],
             'evaluations' => [
                 'create' => "create table if not exists `evaluations` (
                     id varchar(64) not null,
@@ -204,6 +219,22 @@ class SyncApi
                 'cols' => ['id', 'evaluation_pilier_id', 'exigence_id', 'code', 'lib', 'statut', 'cote', 'argument', 'preuve', 'commentaires', 'lacunes', 'actions', 'responsables', 'delai', 'ressources', 'partenaires', 'observation', 'create_at', 'update_at', 'sync_status', 'deleted'],
                 'numeric' => ['cote' => 'int']
             ],
+            'evaluation_questions' => [
+                'create' => "create table if not exists `evaluation_questions` (
+                    id varchar(64) not null,
+                    lib text,
+                    exigence_id varchar(64),
+                    statut tinyint(1) not null default 0,
+                    create_at varchar(32),
+                    update_at varchar(32),
+                    sync_status varchar(24) not null default 'synced',
+                    deleted tinyint(1) not null default 0,
+                    primary key (id),
+                    key idx_eq_exigence (exigence_id)
+                ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci",
+                'cols' => ['id', 'lib', 'exigence_id', 'statut', 'create_at', 'update_at', 'sync_status', 'deleted'],
+                'bool' => ['statut']
+            ],
             // La hiérarchie sanitaire vit dans des tables dédiées (provinces,
             // zones_sante, aires_sante) ; "ess" ne porte plus qu'un libellé
             // et ses références *_id (l'ancien format texte est conservé en
@@ -246,7 +277,10 @@ class SyncApi
     }
 
     // Point d'entrée du push : { <table>: [ <enregistrements>, … ] } -> { ok, confirmed }
-    public function push()
+    //   $user : acteur authentifié (index.php). Les lignes d'évaluation
+    //   sont contrôlées en rôle ET en province ; les lignes refusées ne
+    //   sont pas confirmées, le client les rejouera ou les signalera.
+    public function push($user = null)
     {
         $raw = file_get_contents('php://input');
         $payload = json_decode($raw, true);
@@ -266,6 +300,15 @@ class SyncApi
 
             $this->db->exec($schemas[$table]['create']);
             $this->ensureColumns($table, $schemas[$table]['cols']);
+
+            if (in_array($table, ['evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'], true)) {
+                $rows = $this->authorizedEvaluationRows($table, $rows, $user);
+                if (!$rows) {
+                    $confirmed[$table] = [];
+                    continue;
+                }
+            }
+
             $confirmed[$table] = $this->upsert($table, $rows, $schemas[$table]);
         }
 
@@ -281,19 +324,263 @@ class SyncApi
     //   effectuée sur un terminal ne serait jamais répercutée sur les autres
     //   (le client filtre déjà les lignes supprimées à l'affichage).
     //   `deleted` est normalisé en booléen pour le client IndexedDB.
-    public function pull()
+    //   $user : acteur authentifié ; un compte provincial ne reçoit que
+    //   ses évaluations (et leurs piliers/exigences). Master : tout.
+    public function pull($user = null)
     {
         $data = [];
-        foreach (['provinces', 'zones_sante', 'aires_sante', 'ess', 'menaces', 'piliers', 'exigences', 'evaluations', 'evaluation_piliers', 'evaluation_exigences'] as $name) {
+        foreach (['provinces', 'zones_sante', 'aires_sante', 'ess', 'menaces', 'piliers', 'exigences', 'questions', 'evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'] as $name) {
             $this->ensureTable($name);
             $this->ensureColumns($name, $this->schemas()[$name]['cols']);
             $rows = $this->db->query("select * from `$name`")->fetchAll() ?: [];
-            $data[$name] = array_map(static function ($r) {
+            $data[$name] = array_map(static function ($r) use ($name) {
                 $r['deleted'] = (int)($r['deleted'] ?? 0) === 1;
+                if ($name === 'evaluation_questions') {
+                    $r['statut'] = (int)($r['statut'] ?? 0) === 1;
+                }
                 return $r;
             }, $rows);
         }
+
+        $scope = $this->userProvinceScope($user);
+        if ($scope !== null) {
+            $data['evaluations'] = array_values(array_filter(
+                $data['evaluations'],
+                fn($row) => $this->normalizeProvince($row['province'] ?? '') === $scope
+            ));
+
+            // Les enfants ne sont renvoyés que si leur parent est autorisé.
+            $evaluationIds = array_fill_keys(
+                array_map(static fn($row) => (string)($row['id'] ?? ''), $data['evaluations']),
+                true
+            );
+            $data['evaluation_piliers'] = array_values(array_filter(
+                $data['evaluation_piliers'],
+                fn($row) => isset($evaluationIds[(string)($row['evaluation_id'] ?? '')])
+            ));
+
+            $pilierIds = array_fill_keys(
+                array_map(static fn($row) => (string)($row['id'] ?? ''), $data['evaluation_piliers']),
+                true
+            );
+            $data['evaluation_exigences'] = array_values(array_filter(
+                $data['evaluation_exigences'],
+                fn($row) => isset($pilierIds[(string)($row['evaluation_pilier_id'] ?? '')])
+            ));
+            $exigenceIds = array_fill_keys(
+                array_map(static fn($row) => (string)($row['id'] ?? ''), $data['evaluation_exigences']),
+                true
+            );
+            $data['evaluation_questions'] = array_values(array_filter(
+                $data['evaluation_questions'],
+                fn($row) => isset($exigenceIds[(string)($row['exigence_id'] ?? '')])
+            ));
+        }
+
         return ['ok' => true, 'data' => $data];
+    }
+
+    // ---------------------------------------------------------------
+    // PÉRIMÈTRE PROVINCIAL ET AUTORISATION DES LIGNES D'ÉVALUATION
+    // ---------------------------------------------------------------
+    //   Miroir de app/src/scope.js : libellés comparés sans accents, sans
+    //   casse et sans séparateurs, car les comptes utilisent parfois
+    //   « Nord-Kivu » là où le référentiel écrit « Nord Kivu ».
+    //   Master (ou un compte sans province) n'est jamais restreint.
+    protected function normalizeProvince($value)
+    {
+        $text = (string)($value ?? '');
+        if ($text === '') return '';
+
+        // Translittération des caractères français avant le passage en
+        // minuscules : iconv n'est pas garanti sur tous les hébergements.
+        $text = strtr($text, [
+            'à' => 'a', 'á' => 'a', 'â' => 'a', 'ä' => 'a', 'ã' => 'a', 'å' => 'a',
+            'ç' => 'c',
+            'è' => 'e', 'é' => 'e', 'ê' => 'e', 'ë' => 'e',
+            'ì' => 'i', 'í' => 'i', 'î' => 'i', 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' => 'o', 'ó' => 'o', 'ô' => 'o', 'ö' => 'o', 'õ' => 'o',
+            'ù' => 'u', 'ú' => 'u', 'û' => 'u', 'ü' => 'u',
+            'ý' => 'y', 'ÿ' => 'y',
+            'À' => 'A', 'Á' => 'A', 'Â' => 'A', 'Ä' => 'A', 'Ã' => 'A', 'Å' => 'A',
+            'Ç' => 'C',
+            'È' => 'E', 'É' => 'E', 'Ê' => 'E', 'Ë' => 'E',
+            'Ì' => 'I', 'Í' => 'I', 'Î' => 'I', 'Ï' => 'I',
+            'Ñ' => 'N',
+            'Ò' => 'O', 'Ó' => 'O', 'Ô' => 'O', 'Ö' => 'O', 'Õ' => 'O',
+            'Ù' => 'U', 'Ú' => 'U', 'Û' => 'U', 'Ü' => 'U',
+            'Ý' => 'Y', 'Ÿ' => 'Y',
+            'œ' => 'oe', 'Œ' => 'OE', 'æ' => 'ae', 'Æ' => 'AE'
+        ]);
+
+        $text = strtolower($text);
+        $text = preg_replace('/[^a-z0-9]+/', ' ', $text) ?? '';
+        return trim($text);
+    }
+
+    // null = aucune restriction (Master ou compte sans province).
+    protected function userProvinceScope($user)
+    {
+        if (!is_array($user)) return null;
+        if ((string)($user['role'] ?? '') === 'Master') return null;
+
+        $province = trim((string)($user['province'] ?? ''));
+        if ($province === '') return null;
+        return $this->normalizeProvince($province);
+    }
+
+    protected function isDeletedValue($value)
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 'true';
+    }
+
+    // Ligne d'évaluation déjà stockée (null si absente).
+    protected function evaluationRow($id)
+    {
+        $id = (string)($id ?? '');
+        if ($id === '') return null;
+        $this->ensureTable('evaluations');
+        $stmt = $this->db->prepare("select * from `evaluations` where id = ? limit 1");
+        $stmt->execute([$id]);
+        return $stmt->fetch() ?: null;
+    }
+
+    // Ligne enfant déjà stockée (piliers / exigences).
+    protected function childRow($table, $id)
+    {
+        if (!in_array($table, ['evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'], true)) return null;
+        $id = (string)($id ?? '');
+        if ($id === '') return null;
+        $this->ensureTable($table);
+        $stmt = $this->db->prepare("select * from `$table` where id = ? limit 1");
+        $stmt->execute([$id]);
+        return $stmt->fetch() ?: null;
+    }
+
+    // Évaluation à laquelle se rattache une ligne enfant.
+    protected function evaluationIdForChild($table, array $row)
+    {
+        if ($table === 'evaluation_piliers') {
+            return (string)($row['evaluation_id'] ?? '');
+        }
+        if ($table === 'evaluation_exigences') {
+            $pilierId = (string)($row['evaluation_pilier_id'] ?? '');
+            if ($pilierId === '') return '';
+            $this->ensureTable('evaluation_piliers');
+            $stmt = $this->db->prepare("select evaluation_id from `evaluation_piliers` where id = ? limit 1");
+            $stmt->execute([$pilierId]);
+            $value = $stmt->fetchColumn();
+            return $value === false ? '' : (string)$value;
+        }
+        if ($table === 'evaluation_questions') {
+            $exigenceId = (string)($row['exigence_id'] ?? '');
+            if ($exigenceId === '') return '';
+            $this->ensureTable('evaluation_exigences');
+            $this->ensureTable('evaluation_piliers');
+            $stmt = $this->db->prepare("
+                select p.evaluation_id
+                from `evaluation_exigences` e
+                join `evaluation_piliers` p on p.id = e.evaluation_pilier_id
+                where e.id = ? limit 1
+            ");
+            $stmt->execute([$exigenceId]);
+            $value = $stmt->fetchColumn();
+            return $value === false ? '' : (string)$value;
+        }
+        return '';
+    }
+
+    // Filtre les lignes d'évaluation envoyées par le client : rôle requis
+    // pour l'action (création / modification / suppression / validation)
+    // ET périmètre provincial du parent. Une ligne refusée n'est pas
+    // confirmée : elle reste en attente côté client.
+    protected function authorizedEvaluationRows($table, array $rows, $user)
+    {
+        if (!is_array($user) || (string)($user['role'] ?? '') === '') return [];
+
+        $role = (string)$user['role'];
+        $scope = $this->userProvinceScope($user);
+        $allowed = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) continue;
+            $id = (string)($row['id'] ?? '');
+            if ($id === '') continue;
+
+            $deleted = $this->isDeletedValue($row['deleted'] ?? false);
+
+            if ($table === 'evaluations') {
+                $existing = $this->evaluationRow($id);
+
+                $permission = $deleted
+                    ? 'evaluation.delete'
+                    : ($existing ? 'evaluation.edit' : 'evaluation.create');
+                if (!Roles::can($role, $permission)) continue;
+
+                // Le passage à l'état validé est une action distincte :
+                // la permission d'édition ne suffit pas (règle Editeur).
+                if (!$deleted) {
+                    $nextState = (string)($row['etat'] ?? ($existing['etat'] ?? ''));
+                    $previousState = (string)($existing['etat'] ?? '');
+                    if ($nextState === 'Valide' && $previousState !== 'Valide'
+                        && !Roles::can($role, 'evaluation.validate')) {
+                        continue;
+                    }
+                }
+
+                if ($scope !== null) {
+                    $province = (string)($row['province'] ?? '');
+                    if ($province === '' && $existing) {
+                        $province = (string)($existing['province'] ?? '');
+                    }
+                    // La ligne entrante ET la ligne déjà stockée doivent
+                    // rester dans le périmètre : impossible d'aller modifier
+                    // une évaluation hors zone en devinant son identifiant.
+                    if ($this->normalizeProvince($province) !== $scope) continue;
+                    if ($existing && $this->normalizeProvince($existing['province'] ?? '') !== $scope) continue;
+                }
+
+                $allowed[] = $row;
+                continue;
+            }
+
+            // Enfants : l'autorisation se déduit du parent.
+            $parentId = $this->evaluationIdForChild($table, $row);
+            if ($parentId === '') continue;
+            $parent = $this->evaluationRow($parentId);
+            if (!$parent) continue;
+
+            $existing = $this->childRow($table, $id);
+            $previousParentId = $existing
+                ? $this->evaluationIdForChild($table, $existing)
+                : '';
+            $previousParent = $previousParentId !== ''
+                ? $this->evaluationRow($previousParentId)
+                : null;
+
+            $permission = $deleted
+                ? 'evaluation.delete'
+                : ($existing ? 'evaluation.edit' : 'evaluation.create');
+            if (!Roles::can($role, $permission)) continue;
+
+            // Une création / modification ne doit pas ressusciter des
+            // enfants sous une évaluation supprimée. La suppression en
+            // cascade, elle, doit pouvoir finir (parent déjà tombstone).
+            if (!$deleted && $this->isDeletedValue($parent['deleted'] ?? false)) continue;
+
+            if ($scope !== null) {
+                if ($this->normalizeProvince($parent['province'] ?? '') !== $scope) continue;
+                if ($previousParent
+                    && $this->normalizeProvince($previousParent['province'] ?? '') !== $scope) {
+                    continue;
+                }
+            }
+
+            $allowed[] = $row;
+        }
+
+        return $allowed;
     }
 
     // ---------------------------------------------------------------
@@ -355,7 +642,7 @@ class SyncApi
     public function exportEvaluations()
     {
         $data = [];
-        foreach (['evaluations', 'evaluation_piliers', 'evaluation_exigences'] as $name) {
+        foreach (['evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'] as $name) {
             $this->ensureTable($name);
             $data[$name] = $this->db->query("select * from `$name`")->fetchAll();
         }
@@ -373,23 +660,42 @@ class SyncApi
     //                (update_at le plus grand) parmi les validées.
     // ---------------------------------------------------------------
 
-    // Liste de TOUTES les évaluations validées (publier au format JSON).
-    public function evaluationsValidated()
+    // Liste des évaluations validées (publier au format JSON), restreinte
+    // au périmètre provincial de l'acteur (Master : tout).
+    public function evaluationsValidated($user = null)
     {
         $this->ensureTable('evaluations');
         $rows = $this->db->query(
             "select * from `evaluations` where etat = 'Valide' and deleted = 0 order by update_at desc"
         )->fetchAll() ?: [];
+
+        $scope = $this->userProvinceScope($user);
+        if ($scope !== null) {
+            $rows = array_values(array_filter(
+                $rows,
+                fn($row) => $this->normalizeProvince($row['province'] ?? '') === $scope
+            ));
+        }
+
         return ['ok' => true, 'count' => count($rows), 'evaluations' => $rows];
     }
 
-    // Évaluations retenues pour la consolidation (la plus récente par clé).
-    public function consolidation($withDetail = false)
+    // Évaluations retenues pour la consolidation (la plus récente par clé),
+    // dans le périmètre provincial de l'acteur (Master : tout).
+    public function consolidation($withDetail = false, $user = null)
     {
         $this->ensureTable('evaluations');
         $rows = $this->db->query(
             "select * from `evaluations` where etat = 'Valide' and deleted = 0"
         )->fetchAll() ?: [];
+
+        $scope = $this->userProvinceScope($user);
+        if ($scope !== null) {
+            $rows = array_values(array_filter(
+                $rows,
+                fn($row) => $this->normalizeProvince($row['province'] ?? '') === $scope
+            ));
+        }
 
         $latest = [];
         foreach ($rows as $row) {
@@ -418,16 +724,24 @@ class SyncApi
             $ids = array_map(static fn($e) => $e['id'], $evaluations);
             $result['piliers'] = [];
             $result['exigences'] = [];
+            $result['questions'] = [];
             if ($ids) {
                 $this->ensureTable('evaluation_piliers');
                 $this->ensureTable('evaluation_exigences');
+                $this->ensureTable('evaluation_questions');
                 $in = implode(',', array_map([$this->db, 'quote'], $ids));
                 $piliers = $this->db->query("select * from `evaluation_piliers` where evaluation_id in ($in)")->fetchAll() ?: [];
                 $result['piliers'] = $piliers;
                 if ($piliers) {
                     $pilierIds = array_map(static fn($p) => $p['id'], $piliers);
                     $inP = implode(',', array_map([$this->db, 'quote'], $pilierIds));
-                    $result['exigences'] = $this->db->query("select * from `evaluation_exigences` where evaluation_pilier_id in ($inP)")->fetchAll() ?: [];
+                    $exigences = $this->db->query("select * from `evaluation_exigences` where evaluation_pilier_id in ($inP)")->fetchAll() ?: [];
+                    $result['exigences'] = $exigences;
+                    if ($exigences) {
+                        $exigenceIds = array_map(static fn($e) => $e['id'], $exigences);
+                        $inE = implode(',', array_map([$this->db, 'quote'], $exigenceIds));
+                        $result['questions'] = $this->db->query("select * from `evaluation_questions` where exigence_id in ($inE)")->fetchAll() ?: [];
+                    }
                 }
             }
             $result['count'] = count($evaluations);
@@ -450,7 +764,7 @@ class SyncApi
     {
         $now = gmdate('Y-m-d\TH:i:s\Z');
         $purged = [];
-        foreach (['evaluation_exigences', 'evaluation_piliers', 'evaluations'] as $name) {
+        foreach (['evaluation_questions', 'evaluation_exigences', 'evaluation_piliers', 'evaluations'] as $name) {
             $this->ensureTable($name);
             $stmt = $this->db->prepare(
                 "update `$name` set deleted = 1, sync_status = 'synced', update_at = ? where deleted = 0"
@@ -549,6 +863,7 @@ class SyncApi
         foreach ($fields as $field) {
             $value = $row[$field] ?? null;
             if ($field === 'deleted') $value = $this->toBool($value);
+            if (in_array($field, $def['bool'] ?? [], true)) $value = $this->toBool($value);
             if ($field === 'sync_status') $value = 'synced';
             if (isset($def['numeric'][$field]) && $value !== null) {
                 $value = $this->toNumeric($value, $def['numeric'][$field]);

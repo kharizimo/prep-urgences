@@ -16,7 +16,7 @@
 //   Réponse 200 (succès) :
 //     { ok:true, data: { <table>: [ <enregistrements serveur…>, … ], … } }
 //     Tables de référence : provinces, zones_sante, aires_sante, ess,
-//     menaces, piliers, exigences.
+//     menaces, piliers, exigences, questions.
 //     (pull n'écrase JAMAIS une ligne locale en attente)
 //
 //   Contract : les enregistrements restent dans IndexedDB ; seul
@@ -32,6 +32,7 @@
 // ---------------------------------------------------------------
 import { ref } from 'vue'
 import { db, SYNC_ONLY } from './db'
+import { t } from './i18n'
 
 // Le lien de synchronisation provient de l'objet `sync` déclaré dans index.html
 // (sync.url()) ; repli sur /api/ si absent.
@@ -50,6 +51,19 @@ export const syncInterval = () => (syncConfig && syncConfig.interval) || 120000
 // (AbortController) : déclaré dans index.html (sync.timeout), défaut 45 s.
 export const syncTimeout = () => (syncConfig && syncConfig.timeout) || 45000
 
+// Jeton de session joint aux routes protégées (sync, export admin). La
+// clé est celle de authApi.js ; on la lit directement ici pour éviter un
+// import circulaire (authApi importe déjà syncApiUrl/syncTimeout).
+const TOKEN_KEY = 'prep-urgences.token'
+
+const authHeaders = (headers = {}) => {
+  try {
+    const token = localStorage.getItem(TOKEN_KEY)
+    if (token) headers.Authorization = `Bearer ${token}`
+  } catch { /* stockage indisponible : la requête sera refusée proprement */ }
+  return headers
+}
+
 // ---------------------------------------------------------------
 // REQUÊTES BORNÉES DANS LE TEMPS
 // Le timer couvre la totalité de l'échange (connexion + lecture du corps) :
@@ -57,7 +71,7 @@ export const syncTimeout = () => (syncConfig && syncConfig.timeout) || 45000
 // ---------------------------------------------------------------
 class SyncTimeoutError extends Error {
     constructor (ms) {
-        super(`timeout après ${Math.round(ms / 1000)} s (connexion instable)`)
+        super(t('errors.syncTimeout', { seconds: Math.round(ms / 1000) }))
         this.name = 'SyncTimeoutError'
         this.timeout = true
     }
@@ -72,7 +86,7 @@ const fetchJson = async (url, options = {}, timeoutMs = syncTimeout()) => {
         const res = await fetch(url, { ...options, signal: controller.signal })
         if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
         const text = await res.text()
-        try { return JSON.parse(text) } catch { throw new Error('réponse hors contrat (non-JSON)') }
+        try { return JSON.parse(text) } catch { throw new Error(t('errors.nonJson')) }
     } catch (err) {
         if (controller.signal.aborted) throw new SyncTimeoutError(timeoutMs)
         throw err
@@ -164,12 +178,12 @@ export const purgeServer = async scope => {
   try {
     json = await fetchJson(`${syncApiUrl()}index.php?c=admin&action=${action}`, {
       method: 'POST',
-      headers: { Accept: 'application/json' }
+      headers: authHeaders({ Accept: 'application/json' })
     })
   } catch (err) {
     return { ok: false, error: err.message }
   }
-  if (!json || json.ok !== true) return { ok: false, error: json?.error || 'purge serveur refusée' }
+  if (!json || json.ok !== true) return { ok: false, error: json?.error || t('errors.purgeRefused') }
   return { ok: true, purged: json.purged || {} }
 }
 
@@ -189,21 +203,21 @@ export const requestServerPurge = async scope => {
 // Tables auditées transmises au serveur (push) et surveillées pour l'état d'attente.
 export const AUDIT_TABLES = [
   'provinces', 'zones_sante', 'aires_sante', 'ess',
-  'menaces', 'piliers', 'exigences', 'evaluations',
-  'evaluation_piliers', 'evaluation_exigences'
+  'menaces', 'piliers', 'exigences', 'questions', 'evaluations',
+  'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'
 ]
 
 // Tables rapatriées depuis le serveur (pull) : les référentiels + les évaluations
 // pour permettre la synchronisation entre différents terminaux/navigateurs.
 // Ordre : parents avant enfants (hiérarchie sanitaire puis référentiel puis évaluations).
-export const REFERENCE_PULL = ['provinces', 'zones_sante', 'aires_sante', 'ess', 'menaces', 'piliers', 'exigences', 'evaluations', 'evaluation_piliers', 'evaluation_exigences']
+export const REFERENCE_PULL = ['provinces', 'zones_sante', 'aires_sante', 'ess', 'menaces', 'piliers', 'exigences', 'questions', 'evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions']
 
 // Tables à NE PAS rapatrier tant qu'une purge serveur est en attente : les
 // réimporter annulerait la suppression demandée. Le reste continue de se
 // synchroniser normalement (contrairement à l'ancien blocage total).
 export const purgeExcludedTables = scope => {
   if (scope === 'base') return new Set(REFERENCE_PULL)
-  if (scope === 'evaluations') return new Set(['evaluations', 'evaluation_piliers', 'evaluation_exigences'])
+  if (scope === 'evaluations') return new Set(['evaluations', 'evaluation_piliers', 'evaluation_exigences', 'evaluation_questions'])
   return new Set()
 }
 
@@ -284,14 +298,14 @@ export const push = async () => {
       try {
         json = await fetchJson(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          headers: authHeaders({ 'Content-Type': 'application/json', 'Accept': 'application/json' }),
           body: JSON.stringify({ [name]: rows })
         })
       } catch (err) {
         return { ok: false, sent: { count, ...confirmed }, timeout: isSyncTimeout(err), error: err.message }
       }
       if (!json || json.ok !== true) {
-        return { ok: false, sent: { count, ...confirmed }, error: json?.error || 'l\u2019API a refusé le paquet' }
+        return { ok: false, sent: { count, ...confirmed }, error: json?.error || t('errors.packageRefused') }
       }
 
       // Chaque lot confirmé est une réussite : on mémorise l'horodatage et on
@@ -429,11 +443,11 @@ export const pull = async ({ excludeTables } = {}) => {
   const url = `${syncApiUrl()}index.php?c=sync&action=pull`
   let json
   try {
-    json = await fetchJson(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+    json = await fetchJson(url, { headers: authHeaders({ 'Accept': 'application/json' }), cache: 'no-store' })
   } catch (err) {
     return { ok: false, timeout: isSyncTimeout(err), error: err.message }
   }
-  if (!json || json.ok !== true) return { ok: false, error: json?.error || 'l\u2019API a refusé le pull' }
+  if (!json || json.ok !== true) return { ok: false, error: json?.error || t('errors.pullRefused') }
 
   const excluded = excludeTables || new Set()
   const applied = {}

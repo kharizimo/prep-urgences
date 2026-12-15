@@ -1,10 +1,15 @@
 <template><div class="province-filter">
-  <label for="provinceFilter">Province</label>
-  <select v-model="store.STATES.province" class="form-select" id="provinceFilter" aria-label="Filtrer par province">
+  <label for="provinceFilter">{{ t('common.province') }}</label>
+  <select v-model="store.STATES.province" class="form-select" id="provinceFilter" :aria-label="t('home.provinceFilterAria')">
     <option v-if="provinces.length === 0" value="" disabled>
-      Aucune province avec une &eacute;valuation pour cet axe
+      {{ t('home.noProvince') }}
     </option>
-    <option v-for="(province, index) in provinces" :key="`home-province-${index}`" :value="province">
+    <option
+      v-for="(province, index) in provinces"
+      :key="`home-province-${index}`"
+      :value="province"
+      :disabled="!isSelectable(province)"
+    >
       {{ province }}
     </option>
   </select>
@@ -12,10 +17,11 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { db } from '../../db'
 import { useStore } from '../../store'
 import { useCurrentEvaluations } from '../../consolidation'
 import { useRefreshOnPull } from '../../refreshOnPull'
+import { loadScopedEvaluations, provinceScope } from '../../scope'
+import { t } from '../../i18n'
 
 const store = useStore()
 const evaluations = ref([])
@@ -32,31 +38,53 @@ const evaluatedProvinces = computed(() => new Set(
     .filter(Boolean)
 ))
 
+// Liste complète des provinces : toutes celles du référentiel, qu'elles
+// aient ou non une évaluation pour l'axe courant. Les provinces trouvées
+// uniquement dans les évaluations (hors référentiel) restent ajoutées en
+// fin de liste pour ne rien masquer.
 const provinces = computed(() => {
-  const available = evaluatedProvinces.value
-  const central = available.has('Niveau Central') ? ['Niveau Central'] : []
-  const referenced = store.provinces.filter(province =>
-    province !== 'Niveau Central' && available.has(province)
-  )
-  const unreferenced = [...available]
+  // Compte rattaché à une province : le sélecteur ne propose que celle-ci.
+  if (provinceScope(store.currentUser) !== null) {
+    return [String(store.currentUser?.province ?? '')]
+  }
+  const central = ['Niveau Central']
+  const referenced = store.provinces.filter(province => province !== 'Niveau Central')
+  const unreferenced = [...evaluatedProvinces.value]
     .filter(province => province !== 'Niveau Central' && !store.provinces.includes(province))
     .sort((a, b) => a.localeCompare(b, 'fr'))
 
   return [...central, ...referenced, ...unreferenced]
 })
 
-watch([provinces, loaded], ([availableProvinces, isLoaded]) => {
-  if (isLoaded && !availableProvinces.includes(store.STATES.province)) {
-    store.STATES.province = availableProvinces[0] || ''
+// Une province n'est sélectionnable que si elle porte au moins une
+// évaluation validée (courante) pour l'axe actif.
+const isSelectable = province => evaluatedProvinces.value.has(province)
+
+const selectableProvinces = computed(() =>
+  provinces.value.filter(province => isSelectable(province))
+)
+
+watch([provinces, selectableProvinces, loaded], ([, availableProvinces, isLoaded]) => {
+  if (provinceScope(store.currentUser) !== null) {
+    store.STATES.province = String(store.currentUser?.province ?? '')
+    return
+  }
+  // On évite de conserver une sélection désactivée : dès qu'une province
+  // évaluée existe, on bascule dessus.
+  if (isLoaded && !availableProvinces.includes(store.STATES.province) && availableProvinces.length > 0) {
+    store.STATES.province = availableProvinces[0]
   }
 }, { immediate: true })
 
 const load = async () => {
-  // Sélection par défaut : « Niveau Central » (première option du filtre).
-  if (!store.STATES.province) {
+  // Un compte provincial démarre sur sa province ; les autres sur le
+  // niveau central (première option du filtre).
+  if (provinceScope(store.currentUser) !== null) {
+    store.STATES.province = String(store.currentUser?.province ?? '')
+  } else if (!store.STATES.province) {
     store.STATES.province = 'Niveau Central'
   }
-  evaluations.value = await db.evaluations.toArray()
+  evaluations.value = await loadScopedEvaluations(store.currentUser)
   loaded.value = true
 }
 

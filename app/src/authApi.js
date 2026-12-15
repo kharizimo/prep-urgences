@@ -20,6 +20,10 @@
 //   renvoye dans l'en-tete `Authorization` de chaque appel. Aucun hash
 //   de mot de passe ne transite ni ne vit ici : le serveur verifie
 //   en base (bcrypt).
+//   L'echeance annoncee au login (`expires_in`) est memorisee avec le
+//   jeton : elle permet de fermer la session locale sans appel reseau
+//   quand le jeton est deja expire (plus de 401 inutile en console).
+//   Le serveur reste seul juge de la validite d'un jeton.
 //
 //   —— Hors ligne ——
 //   Toute la partie auth est en LIGNE par nature. Un echec reseau est
@@ -27,8 +31,12 @@
 //   plutot qu'un « identifiants incorrects » trompeur.
 // ---------------------------------------------------------------
 import { syncApiUrl, syncTimeout } from './sync'
+import { t } from './i18n'
 
 const TOKEN_KEY = 'prep-urgences.token'
+// Horodatage (ms) de l'expiration annoncee au login. Pure optimisation
+// locale : le serveur reste seul juge de la validite d'un jeton.
+const TOKEN_EXPIRES_KEY = 'prep-urgences.token.expires_at'
 
 // Jeton de session (null si absent / stockage indisponible).
 export const getToken = () => {
@@ -39,17 +47,45 @@ export const getToken = () => {
   }
 }
 
-export const setToken = token => {
+export const setToken = (token, expiresIn) => {
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token)
-    else localStorage.removeItem(TOKEN_KEY)
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token)
+      const seconds = Number(expiresIn)
+      if (Number.isFinite(seconds) && seconds > 0) {
+        localStorage.setItem(TOKEN_EXPIRES_KEY, String(Date.now() + seconds * 1000))
+      } else {
+        localStorage.removeItem(TOKEN_EXPIRES_KEY)
+      }
+    } else {
+      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(TOKEN_EXPIRES_KEY)
+    }
   } catch { /* stockage indisponible : non bloquant */ }
 }
 
 export const clearToken = () => setToken(null)
 
-const NETWORK_ERROR = 'Serveur indisponible. La connexion requiert un accès à la base en ligne.'
-const SESSION_EXPIRED = 'Session expirée. Reconnectez-vous.'
+// Le jeton est-il deja expire d'apres l'echeance enregistree au login ?
+// Sert UNIQUEMENT a eviter un appel voue a un 401 (bruit console) : on ne
+// s'en sert jamais pour autoriser quoi que ce soit. Une echeance absente
+// (jeton anterieur a cette version) laisse le serveur arbitrer.
+export const isTokenExpired = () => {
+  if (!getToken()) return true
+  let expiresAt
+  try {
+    expiresAt = Number(localStorage.getItem(TOKEN_EXPIRES_KEY))
+  } catch {
+    return false
+  }
+  if (!Number.isFinite(expiresAt) || expiresAt <= 0) return false
+  // Marge de 5 s : latence reseau et petite derive d'horloge.
+  return Date.now() >= expiresAt - 5000
+}
+
+// Messages résolus à l'appel : la langue peut changer sans recharger le module.
+const networkError = () => t('errors.network')
+const sessionExpired = () => t('errors.sessionExpired')
 
 // Appel generique de l'API.
 //   method : 'GET' | 'POST'   (POST par defaut : toutes les routes
@@ -89,7 +125,7 @@ export const call = async (c, action, { method = 'POST', body, auth = true, quer
     try {
       json = await response.json()
     } catch {
-      return { ok: false, error: `Réponse illisible du serveur (HTTP ${response.status}).` }
+      return { ok: false, error: t('errors.unreadable', { status: response.status }) }
     }
 
     if (!json || json.ok !== true) {
@@ -97,7 +133,7 @@ export const call = async (c, action, { method = 'POST', body, auth = true, quer
         ok: false,
         status: response.status,
         code: json?.code,
-        error: json?.error || (response.status === 401 ? SESSION_EXPIRED : 'Le serveur a refusé la demande.')
+        error: json?.error || (response.status === 401 ? sessionExpired() : t('errors.serverRefused'))
       }
     }
 
@@ -106,8 +142,8 @@ export const call = async (c, action, { method = 'POST', body, auth = true, quer
     return {
       ok: false,
       error: controller.signal.aborted
-        ? `Serveur indisponible (timeout après ${Math.round(syncTimeout() / 1000)} s).`
-        : NETWORK_ERROR,
+        ? t('errors.timeout', { seconds: Math.round(syncTimeout() / 1000) })
+        : networkError(),
       network: true
     }
   } finally {
@@ -122,7 +158,7 @@ export const call = async (c, action, { method = 'POST', body, auth = true, quer
 // Connexion : { ok, user, token, error? }
 export const apiLogin = async (email, password) => {
   const address = String(email ?? '').trim().toLocaleLowerCase()
-  if (!address || !password) return { ok: false, error: 'Email et mot de passe requis.' }
+  if (!address || !password) return { ok: false, error: t('errors.credentialsRequired') }
 
   const result = await call('auth', 'login', {
     auth: false,
@@ -130,7 +166,9 @@ export const apiLogin = async (email, password) => {
   })
   if (!result.ok) return result
 
-  setToken(result.token)
+  // `expires_in` (secondes) est memorise avec le jeton : il permet de
+  // fermer la session localement quand le jeton est deja expire.
+  setToken(result.token, result.expires_in)
   return { ok: true, user: result.user, expiresIn: result.expires_in }
 }
 

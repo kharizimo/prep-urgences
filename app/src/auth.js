@@ -13,8 +13,9 @@
 //
 // Rôles (cf. cahier des charges) :
 //   Master      : tous les droits
-//   Admin       : créer les utilisateurs (sans supprimer) ; valider les évaluations
-//   Editeur     : créer les évaluations ; effectuer une validation
+//   Admin       : créer les utilisateurs (sans supprimer) ; créer, modifier,
+//                 supprimer et valider les évaluations
+//   Editeur     : modifier les évaluations
 //   Observateur : visualisation seule
 //
 // La matrice ci-dessous est le MIROIR de api/roles.php. Elle sert
@@ -43,9 +44,10 @@ export const ROLE_PERMISSIONS = {
     'users.delete': ['Master'],                // "créer sans supprimer"
     'users.manage.master': ['Master'],         // créer/modifier un compte Master
     // --- évaluations ---
-    'evaluation.create': ['Master', 'Editeur'],
-    'evaluation.edit': ['Master', 'Editeur'],
-    'evaluation.validate': ['Master', 'Admin', 'Editeur'],
+    'evaluation.create': ['Master', 'Admin'],
+    'evaluation.edit': ['Master', 'Admin', 'Editeur'],
+    'evaluation.delete': ['Master', 'Admin'],
+    'evaluation.validate': ['Master', 'Admin'],
     // --- référentiel sanitaire (provinces, zones, aires, ESS) ---
     'sanitaire.view': ['Master', 'Admin'],
     'sanitaire.create': ['Master', 'Admin'],

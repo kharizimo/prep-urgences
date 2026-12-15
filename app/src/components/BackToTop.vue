@@ -2,6 +2,7 @@
 // Bouton flotant semi-transparent : remontée rapide en haut de la page.
 // Masqué tant que la page n'est pas défilée, pour ne pas masquer le footer.
 import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { t } from '../i18n'
 
 const visible = ref(false)
 const SEUIL = 240
@@ -29,8 +30,8 @@ onBeforeUnmount(() => {
     v-show="visible"
     class="btn back-to-top"
     type="button"
-    title="Revenir en haut de la page"
-    aria-label="Revenir en haut de la page"
+    :title="t('common.backToTop')"
+    :aria-label="t('common.backToTop')"
     @click="toTop"
   >
     <i class="bi bi-arrow-up"></i>

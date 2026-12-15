@@ -1,96 +1,120 @@
 <script setup>
 // ---------------------------------------------------------------
-// RÉFÉRENTIEL SANITAIRE — gestion d'UN NIVEAU de la hiérarchie
-// administrative : Province → Zone de santé → Aire de santé → ESS.
+// PYRAMIDE SANITAIRE — gestion unifiée des 4 niveaux de la hiérarchie
+// sanitaire : Provinces → Zones de santé → Aires de santé → ESS.
 //
-//   Un SEUL composant sert les quatre écrans : le niveau courant est
-//   fourni par la route (props: { niveau: 'provinces' }, cf. route.js)
-//   et l'écran se construit tout seul à partir de CONFIG.
-//
-//   Les données proviennent des tables Dexie dédiées (db.js) et
-//   suivent EXACTEMENT les règles du référentiel menaces / piliers /
-//   exigences (pages/Referentiel.vue) :
-//     - écriture locale uniquement, la synchronisation (src/sync.js)
-//       transmet ensuite les lignes au serveur ;
-//     - suppression TOUJOURS logique (softDelete) et en cascade :
-//       effacer une province emporte ses zones, ses aires et ses ESS.
-//
-//   Les 22 865 ESS ne sont jamais affichés d'un bloc : recherche,
-//   filtres en cascade et pagination par tranches. Les collections
-//   sont donc « shallow » : 9 691 aires / 22 865 ESS ne doivent pas
-//   être rendues réactives élément par élément.
+//   Organisé sur le même modèle que « Risques sanitaires » (Referentiel.vue) :
+//     - 4 cartes KPI en haut (Provinces, Zones de santé, Aires de santé, ESS) ;
+//     - Barre d'onglets (axis-toggle) pour basculer entre les 4 niveaux + recherche ;
+//     - Panneau de filtres hiérarchiques (Province → Zone → Aire) avec cartes de comptage ;
+//     - Tableau avec navigation directe en cliquant sur le nombre d'enfants ;
+//     - Boîte de dialogue d'ajout / modification et suppression logique en cascade.
 // ---------------------------------------------------------------
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { db, nowUTC, softDelete, ensureAiresLoaded, ensureEssLoaded } from '../db'
 import { useStore } from '../store'
+import { t } from '../i18n'
 
 const props = defineProps({
-  niveau: { type: String, required: true }
+  niveau: { type: String, default: 'provinces' }
 })
 
 const store = useStore()
 
-// Description d'un niveau : table, libellés, parents (champs de
-// rattachement, du plus large au plus étroit) et table enfant —
-// celle-ci sert au compte affiché et à la suppression en cascade.
-// `depend` désigne le champ parent qui restreint les options.
+const isMounted = ref(true)
+onBeforeUnmount(() => {
+  isMounted.value = false
+  formOpen.value = false
+})
+
+const TYPES = ['provinces', 'zones_sante', 'aires_sante', 'ess']
+const activeType = ref(TYPES.includes(props.niveau) ? props.niveau : 'provinces')
+
+watch(() => props.niveau, value => {
+  if (TYPES.includes(value)) activeType.value = value
+})
+
 const CONFIG = {
   provinces: {
     table: 'provinces',
-    titre: 'Provinces',
-    court: 'Province',
-    nouveau: 'Nouvelle province',
+    titreKey: 'health.levels.provinces.plural',
+    courtKey: 'health.levels.provinces.singular',
+    nouveauKey: 'health.levels.provinces.new',
     parents: [],
-    enfant: { table: 'zones_sante', champ: 'province_id', libelle: 'Zones de santé' }
+    enfant: { table: 'zones_sante', champ: 'province_id', labelKey: 'health.levels.zones.plural' }
   },
   zones_sante: {
     table: 'zones_sante',
-    titre: 'Zones de santé',
-    court: 'Zone de santé',
-    nouveau: 'Nouvelle zone de santé',
-    parents: [{ champ: 'province_id', source: 'provinces', label: 'Province' }],
-    enfant: { table: 'aires_sante', champ: 'zone_sante_id', libelle: 'Aires de santé' }
+    titreKey: 'health.levels.zones.plural',
+    courtKey: 'health.levels.zones.singular',
+    nouveauKey: 'health.levels.zones.new',
+    parents: [{ champ: 'province_id', source: 'provinces', labelKey: 'common.province' }],
+    enfant: { table: 'aires_sante', champ: 'zone_sante_id', labelKey: 'health.levels.aires.plural' }
   },
   aires_sante: {
     table: 'aires_sante',
-    titre: 'Aires de santé',
-    court: 'Aire de santé',
-    nouveau: 'Nouvelle aire de santé',
+    titreKey: 'health.levels.aires.plural',
+    courtKey: 'health.levels.aires.singular',
+    nouveauKey: 'health.levels.aires.new',
     parents: [
-      { champ: 'province_id', source: 'provinces', label: 'Province' },
-      { champ: 'zone_sante_id', source: 'zones_sante', label: 'Zone de santé', depend: 'province_id' }
+      { champ: 'province_id', source: 'provinces', labelKey: 'common.province' },
+      { champ: 'zone_sante_id', source: 'zones_sante', labelKey: 'health.zone', depend: 'province_id' }
     ],
-    enfant: { table: 'ess', champ: 'aire_sante_id', libelle: 'Établissements' }
+    enfant: { table: 'ess', champ: 'aire_sante_id', labelKey: 'health.levels.ess.plural' }
   },
   ess: {
     table: 'ess',
-    titre: 'Établissements de santé',
-    court: 'Établissement',
-    nouveau: 'Nouvel établissement',
+    titreKey: 'health.levels.ess.plural',
+    courtKey: 'health.levels.ess.singular',
+    nouveauKey: 'health.levels.ess.new',
     nature: true,
     parents: [
-      { champ: 'province_id', source: 'provinces', label: 'Province' },
-      { champ: 'zone_sante_id', source: 'zones_sante', label: 'Zone de santé', depend: 'province_id' },
-      { champ: 'aire_sante_id', source: 'aires_sante', label: 'Aire de santé', depend: 'zone_sante_id' }
+      { champ: 'province_id', source: 'provinces', labelKey: 'common.province' },
+      { champ: 'zone_sante_id', source: 'zones_sante', labelKey: 'health.zone', depend: 'province_id' },
+      { champ: 'aire_sante_id', source: 'aires_sante', labelKey: 'health.aire', depend: 'zone_sante_id' }
     ],
     enfant: null
   }
 }
 
-// Cascade de suppression logique : chaque niveau connaît l'enfant
-// qu'il entraîne, et le champ qui porte le rattachement.
 const ENFANTS = { provinces: 'zones_sante', zones_sante: 'aires_sante', aires_sante: 'ess', ess: null }
 const RATTACHEMENT = { zones_sante: 'province_id', aires_sante: 'zone_sante_id', ess: 'aire_sante_id' }
+const CASCADE_KEY = { provinces: 'provinces', zones_sante: 'zones', aires_sante: 'aires' }
 
-const config = CONFIG[props.niveau]
+const config = computed(() => CONFIG[activeType.value])
 
-const lignes = shallowRef([])                  // niveau courant, lignes vivantes
-const enfants = shallowRef([])                  // niveau enfant, lignes vivantes
-const comptes = shallowRef(new Map())           // <id parent> → nombre d'enfants
-const catalogues = shallowRef({})               // { <table>: Map<id, ligne> }
-const natures = shallowRef([])                  // natures d'ESS déjà connues
-const filtres = reactive({})
-config.parents.forEach(parent => { filtres[parent.champ] = '' })
+const typeLabels = computed(() => ({
+  provinces: t('health.levels.provinces.plural'),
+  zones_sante: t('health.levels.zones.plural'),
+  aires_sante: t('health.levels.aires.plural'),
+  ess: t('nav.ess')
+}))
+
+// Collections par niveau (shallowRef pour supporter ~9 691 aires et ~22 865 ESS sans surcharge réactive)
+const rowsByTable = shallowRef({
+  provinces: [],
+  zones_sante: [],
+  aires_sante: [],
+  ess: []
+})
+const mapByTable = shallowRef({
+  provinces: new Map(),
+  zones_sante: new Map(),
+  aires_sante: new Map(),
+  ess: new Map()
+})
+const childCountsByTable = shallowRef({
+  provinces: new Map(),
+  zones_sante: new Map(),
+  aires_sante: new Map()
+})
+const natures = shallowRef([])
+
+const filtres = reactive({
+  province_id: '',
+  zone_sante_id: '',
+  aire_sante_id: ''
+})
 
 const search = ref('')
 const chargement = ref(true)
@@ -100,54 +124,39 @@ const TRANCHE = 200
 const formOpen = ref(false)
 const formIsNew = ref(true)
 const formError = ref('')
-const form = reactive(videForm())
+const form = reactive({
+  id: '',
+  lib: '',
+  nature: '',
+  province_id: '',
+  zone_sante_id: '',
+  aire_sante_id: ''
+})
 
-// ---------------------------------------------------------------
-// Sélecteurs
-// ---------------------------------------------------------------
 const alive = row => row && row.deleted !== true
 
 const sortByLib = (a, b) =>
   String(a.lib ?? '').localeCompare(String(b.lib ?? ''), 'fr', { numeric: true, sensitivity: 'base' })
 
-// Libellé d'un rattachement (colonnes Province / Zone / Aire).
-const libelleDe = (table, id) => catalogues.value[table]?.get(String(id))?.lib || '—'
+const libelleDe = (table, id) => mapByTable.value[table]?.get(String(id))?.lib || '—'
 
-// Options d'un parent, restreintes au parent choisi juste au-dessus.
-// `porteur` = 'filtres' pour la barre de filtres, 'form' pour le
-// formulaire : les deux cascades sont indépendantes, sans quoi
-// éditer un enregistrement filtré ailleurs lostrait son rattachement.
+const lignes = computed(() => rowsByTable.value[config.value.table] || [])
+
 const optionsDe = (parent, porteur) => {
-  const source = catalogues.value[parent.source]
-  if (!source) return []
+  const rows = rowsByTable.value[parent.source] || []
   const parentChoisi = parent.depend ? porteur[parent.depend] : ''
-  const options = []
-  for (const row of source.values()) {
-    if (parentChoisi && String(row[parent.depend]) !== String(parentChoisi)) continue
-    options.push({ id: row.id, lib: row.lib })
-  }
-  return options
+  if (!parentChoisi) return rows
+  return rows.filter(row => String(row[parent.depend]) === String(parentChoisi))
 }
 
-// Listes d'options mémoïsées par couple (support, parent) : sans
-// cela, chaque frappe au clavier reparcourrait les 9 691 aires
-// pour reconstruire un tableau identique.
-const porteOptions = { filtres, form }
-const optionsMemo = {}
-config.parents.forEach(parent => {
-  Object.keys(porteOptions).forEach(cle => {
-    optionsMemo[`${cle}:${parent.champ}`] = computed(() => optionsDe(parent, porteOptions[cle]))
-  })
-})
-
-const optionsFiltre = parent => optionsMemo[`filtres:${parent.champ}`].value
-const optionsForm = parent => optionsMemo[`form:${parent.champ}`].value
+const optionsFiltre = parent => optionsDe(parent, filtres)
+const optionsForm = parent => optionsDe(parent, form)
 
 const normalizedSearch = computed(() => search.value.trim().toLocaleLowerCase())
-const filtreActif = computed(() => config.parents.some(parent => filtres[parent.champ]))
+const filtreActif = computed(() => config.value.parents.some(parent => filtres[parent.champ]))
 
 const lignesFiltrees = computed(() => lignes.value.filter(row => {
-  const parentsOk = config.parents.every(parent =>
+  const parentsOk = config.value.parents.every(parent =>
     !filtres[parent.champ] || String(row[parent.champ]) === String(filtres[parent.champ])
   )
   if (!parentsOk) return false
@@ -160,62 +169,95 @@ const lignesFiltrees = computed(() => lignes.value.filter(row => {
 const lignesAffichees = computed(() => lignesFiltrees.value.slice(0, limite.value))
 const restantes = computed(() => lignesFiltrees.value.length - lignesAffichees.value.length)
 
-// Comptage pré-calculé au chargement : recompter les 22 865 ESS à
-// chaque ligne affichée serait quadratique.
-const enfantsDe = rowId => (config.enfant ? comptes.value.get(String(rowId)) || 0 : 0)
-
-// ---------------------------------------------------------------
-// Barre de filtres — un changement vide TOUS les filtres situés en
-// dessous, sinon le tableau resterait vide (aire d'une autre zone).
-// ---------------------------------------------------------------
-const changerFiltre = (champ, valeur) => {
-  filtres[champ] = valeur
-  config.parents
-    .filter(parent => parent.depend === champ)
-    .forEach(parent => changerFiltre(parent.champ, ''))
+const enfantsDe = rowId => {
+  const table = config.value.table
+  return childCountsByTable.value[table]?.get(String(rowId)) || 0
 }
 
-const reinitialiserFiltres = () => config.parents.forEach(parent => { filtres[parent.champ] = '' })
+const totalEnfantsFiltres = computed(() => {
+  if (!config.value.enfant) return 0
+  return lignesFiltrees.value.reduce((sum, row) => sum + enfantsDe(row.id), 0)
+})
 
-// Toute recherche ou tout filtre ramène au début de la pagination,
-// sans quoi l'on resterait sur une tranche devenue vide.
-watch([search, () => config.parents.map(parent => filtres[parent.champ]).join('|')],
-  () => { limite.value = TRANCHE })
+const setActiveType = type => {
+  activeType.value = type
+  search.value = ''
+  limite.value = TRANCHE
+}
 
-// Cascade du formulaire, déclenchée par la SAISIE et non par un
-// watch : remplir le formulaire à l'édition ne doit jamais modifier
-// un rattachement par défaut, même si la ligne stockée est
-// incohérente — l'utilisateur voit alors l'anomalie au lieu de la
-// voir corrigée en silence à l'enregistrement.
+// Navigation directe depuis le compteur d'enfants d'une ligne vers l'onglet enfant filtré
+const ouvrirEnfants = row => {
+  if (activeType.value === 'provinces') {
+    filtres.province_id = String(row.id)
+    filtres.zone_sante_id = ''
+    filtres.aire_sante_id = ''
+    setActiveType('zones_sante')
+  } else if (activeType.value === 'zones_sante') {
+    filtres.province_id = String(row.province_id || '')
+    filtres.zone_sante_id = String(row.id)
+    filtres.aire_sante_id = ''
+    setActiveType('aires_sante')
+  } else if (activeType.value === 'aires_sante') {
+    filtres.province_id = String(row.province_id || '')
+    filtres.zone_sante_id = String(row.zone_sante_id || '')
+    filtres.aire_sante_id = String(row.id)
+    setActiveType('ess')
+  }
+}
+
+const changerFiltre = (champ, valeur) => {
+  filtres[champ] = valeur
+  if (champ === 'province_id') {
+    filtres.zone_sante_id = ''
+    filtres.aire_sante_id = ''
+  } else if (champ === 'zone_sante_id') {
+    filtres.aire_sante_id = ''
+  }
+}
+
+const reinitialiserFiltres = () => {
+  filtres.province_id = ''
+  filtres.zone_sante_id = ''
+  filtres.aire_sante_id = ''
+}
+
+watch(
+  [search, activeType, () => `${filtres.province_id}|${filtres.zone_sante_id}|${filtres.aire_sante_id}`],
+  () => { limite.value = TRANCHE }
+)
+
 const changerRattachement = (parent, valeur) => {
   form[parent.champ] = valeur
-  config.parents
+  config.value.parents
     .filter(item => item.depend === parent.champ)
     .forEach(item => { form[item.champ] = '' })
 }
 
-// ---------------------------------------------------------------
-// Formulaire
-// ---------------------------------------------------------------
 function videForm() {
-  const vide = { id: '', lib: '', nature: '' }
-  config.parents.forEach(parent => { vide[parent.champ] = '' })
-  return vide
+  return {
+    id: '',
+    lib: '',
+    nature: '',
+    province_id: '',
+    zone_sante_id: '',
+    aire_sante_id: ''
+  }
 }
 
 const proposerRattachements = () => {
+  const currentConfig = config.value
   const choisis = {}
-  for (let index = config.parents.length - 1; index >= 0; index--) {
-    const parent = config.parents[index]
-    const row = catalogues.value[parent.source]?.get(String(filtres[parent.champ] || ''))
+  for (let index = currentConfig.parents.length - 1; index >= 0; index--) {
+    const parent = currentConfig.parents[index]
+    const row = mapByTable.value[parent.source]?.get(String(filtres[parent.champ] || ''))
     if (!row) continue
-    config.parents.forEach(item => {
+    currentConfig.parents.forEach(item => {
       if (row[item.champ] != null) choisis[item.champ] = row[item.champ]
     })
     choisis[parent.champ] = row.id
     break
   }
-  config.parents.forEach(parent => {
+  currentConfig.parents.forEach(parent => {
     if (choisis[parent.champ]) {
       form[parent.champ] = choisis[parent.champ]
       return
@@ -239,7 +281,7 @@ const openEdition = row => {
   valeurs.id = row.id
   valeurs.lib = row.lib ?? ''
   valeurs.nature = row.nature ?? ''
-  config.parents.forEach(parent => { valeurs[parent.champ] = row[parent.champ] ?? '' })
+  config.value.parents.forEach(parent => { valeurs[parent.champ] = row[parent.champ] ?? '' })
   Object.assign(form, valeurs)
   formOpen.value = true
 }
@@ -274,47 +316,44 @@ const propager = async (table, row) => {
 
 const enregistrer = async () => {
   formError.value = ''
+  const currentConfig = config.value
   const lib = form.lib.trim()
-  if (!lib) return (formError.value = 'Le libellé est requis.')
+  if (!lib) return (formError.value = t('health.labelRequired'))
 
   const payload = { lib }
-  if (config.nature) payload.nature = form.nature.trim()
-  for (const parent of config.parents) {
+  if (currentConfig.nature) payload.nature = form.nature.trim()
+  for (const parent of currentConfig.parents) {
+    const label = t(parent.labelKey)
     if (!form[parent.champ]) {
-      return (formError.value = `Le rattachement « ${parent.label} » est requis.`)
+      return (formError.value = t('health.attachmentRequired', { label }))
     }
-    const row = catalogues.value[parent.source]?.get(String(form[parent.champ]))
+    const row = mapByTable.value[parent.source]?.get(String(form[parent.champ]))
     if (!row) {
-      return (formError.value = `Le rattachement « ${parent.label} » est introuvable.`)
+      return (formError.value = t('health.attachmentNotFound', { label }))
     }
     if (parent.depend && String(row[parent.depend]) !== String(form[parent.depend])) {
-      return (formError.value = `Le rattachement « ${parent.label} » n'appartient pas au parent sélectionné.`)
+      return (formError.value = t('health.attachmentMismatch', { label }))
     }
     payload[parent.champ] = form[parent.champ]
   }
 
   try {
     if (formIsNew.value) {
-      await db.table(config.table).add({ ...payload, id: uuid() })
+      await db.table(currentConfig.table).add({ ...payload, id: uuid() })
     } else {
-      await db.table(config.table).update(form.id, payload)
-      await propager(config.table, { ...payload, id: form.id })
+      await db.table(currentConfig.table).update(form.id, payload)
+      await propager(currentConfig.table, { ...payload, id: form.id })
     }
+    if (!isMounted.value) return
     formOpen.value = false
     await charger()
     store.loadProvinces()
   } catch (err) {
     console.error('Erreur lors de la sauvegarde :', err)
-    formError.value = 'Erreur lors de la sauvegarde.'
+    if (isMounted.value) formError.value = t('health.saveError')
   }
 }
 
-// ---------------------------------------------------------------
-// Suppression — toujours logique, et en cascade : une ligne emporte
-// ses enfants, qui entraînent à leur tour les leurs. On ne descend que
-// dans les lignes encore vivantes : une ligne déjà effacée a déjà
-// entraîné les siennes lors de sa propre suppression.
-// ---------------------------------------------------------------
 const cascader = async (table, ids) => {
   const enfant = ENFANTS[table]
   if (!enfant || !ids.length) return
@@ -322,8 +361,6 @@ const cascader = async (table, ids) => {
   const touchees = (await db.table(enfant).toArray())
     .filter(row => alive(row) && ids.includes(String(row[champ])))
   if (!touchees.length) return
-  // Une province peut entraîner plusieurs milliers de lignes : une
-  // seule écriture groupée plutôt qu'une écriture par ligne.
   const maintenant = nowUTC()
   await db.table(enfant).bulkUpdate(touchees.map(row => ({
     key: row.id,
@@ -333,63 +370,80 @@ const cascader = async (table, ids) => {
 }
 
 const supprimer = async row => {
-  const rattaches = config.enfant ? enfantsDe(row.id) : 0
-  const meprise = rattaches
-    ? ` Ses ${rattaches} ${config.enfant.libelle.toLocaleLowerCase('fr')} rattachés seront aussi supprimés.`
+  const currentConfig = config.value
+  const rattaches = currentConfig.enfant ? enfantsDe(row.id) : 0
+  const cascade = rattaches
+    ? ' ' + t('health.deleteCascade', {
+      count: rattaches,
+      children: t(`health.deleteChildren.${CASCADE_KEY[activeType.value]}`)
+    })
     : ''
-  if (!window.confirm(`Supprimer « ${row.lib} » ?${meprise}`)) return
-  await softDelete(config.table, row.id)
-  await cascader(config.table, [String(row.id)])
+  if (!window.confirm(t('health.deleteConfirm', { name: row.lib }) + cascade)) return
+  await softDelete(currentConfig.table, row.id)
+  await cascader(currentConfig.table, [String(row.id)])
+  if (!isMounted.value) return
   await charger()
   store.loadProvinces()
 }
 
-// ---------------------------------------------------------------
 const charger = async () => {
   chargement.value = true
   try {
-    // Les aires et les ESS sont chargés en arrière-plan au démarrage :
-    // on attend leur disponibilité avant d'afficher les niveaux concernés.
-    const needsAires = config.table === 'aires_sante'
-      || config.enfant?.table === 'aires_sante'
-      || config.parents.some(parent => parent.source === 'aires_sante')
-    const needsEss = config.table === 'ess' || config.enfant?.table === 'ess'
-    if (needsAires) await ensureAiresLoaded()
-    if (needsEss) await ensureEssLoaded()
+    await Promise.all([ensureAiresLoaded(), ensureEssLoaded()])
 
-    const tables = new Set([config.table, ...config.parents.map(parent => parent.source)])
-    if (config.enfant) tables.add(config.enfant.table)
+    const [provRows, zoneRows, aireRows, essRows] = await Promise.all([
+      db.provinces.filter(alive).toArray(),
+      db.zones_sante.filter(alive).toArray(),
+      db.aires_sante.filter(alive).toArray(),
+      db.ess.filter(alive).toArray()
+    ])
+    if (!isMounted.value) return
 
-    const charges = await Promise.all([...tables].map(table =>
-      db.table(table).filter(alive).toArray().then(rows => [table, rows.sort(sortByLib)])
-    ))
+    provRows.sort(sortByLib)
+    zoneRows.sort(sortByLib)
+    aireRows.sort(sortByLib)
+    essRows.sort(sortByLib)
 
-    const index = {}
-    const tallies = new Map()
-    lignes.value = []
-    enfants.value = []
-    for (const [table, rows] of charges) {
-      if (table === config.table) lignes.value = rows
-      else if (table === config.enfant?.table) {
-        enfants.value = rows
-        // Comptage par parent, pour la colonne « enfants » du tableau.
-        rows.forEach(row => {
-          const parentId = String(row[config.enfant.champ])
-          tallies.set(parentId, (tallies.get(parentId) || 0) + 1)
-        })
-      } else index[table] = new Map(rows.map(row => [String(row.id), row]))
+    rowsByTable.value = {
+      provinces: provRows,
+      zones_sante: zoneRows,
+      aires_sante: aireRows,
+      ess: essRows
     }
-    catalogues.value = index
-    comptes.value = tallies
 
-    // Natures déjà présentes : proposées en autocomplete, sans les
-    // figer (la saisie libre reste possible).
-    if (config.nature) {
-      natures.value = [...new Set(lignes.value.map(row => row.nature).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, 'fr'))
+    mapByTable.value = {
+      provinces: new Map(provRows.map(r => [String(r.id), r])),
+      zones_sante: new Map(zoneRows.map(r => [String(r.id), r])),
+      aires_sante: new Map(aireRows.map(r => [String(r.id), r])),
+      ess: new Map(essRows.map(r => [String(r.id), r]))
     }
+
+    const provCounts = new Map()
+    for (const z of zoneRows) {
+      const k = String(z.province_id)
+      provCounts.set(k, (provCounts.get(k) || 0) + 1)
+    }
+    const zoneCounts = new Map()
+    for (const a of aireRows) {
+      const k = String(a.zone_sante_id)
+      zoneCounts.set(k, (zoneCounts.get(k) || 0) + 1)
+    }
+    const aireCounts = new Map()
+    for (const e of essRows) {
+      const k = String(e.aire_sante_id)
+      aireCounts.set(k, (aireCounts.get(k) || 0) + 1)
+    }
+
+    childCountsByTable.value = {
+      provinces: provCounts,
+      zones_sante: zoneCounts,
+      aires_sante: aireCounts
+    }
+
+    natures.value = [...new Set(essRows.map(row => row.nature).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'fr'))
   } finally {
-    chargement.value = false
+    if (isMounted.value) chargement.value = false
   }
 }
 
@@ -397,166 +451,226 @@ onMounted(charger)
 </script>
 
 <template>
-  <section>
-    <header class="page-header mb-4">
-      <div>
-        <p class="eyebrow mb-1">Param&egrave;tres</p>
-        <h1 class="h4 mb-1">{{ config.titre }}</h1>
-        <p class="text-secondary mb-0">
-          Rattachement administratif de l&rsquo;offre de soins, synchronis&eacute; avec le serveur.
-        </p>
-      </div>
-      <button v-if="store.can('sanitaire.create')" class="btn btn-primary profile-save-btn" type="button" @click="openAjout">
-        <i class="bi bi-plus-lg"></i>
-        Ajouter
-      </button>
-    </header>
+  <main class="py-4">
+    <div class="container">
+      <section class="evaluation-kpis mb-3">
+        <article class="card metric-card">
+          <i class="bi bi-geo text-primary"></i>
+          <span>{{ rowsByTable.provinces.length }}</span>
+          <small>{{ t('health.levels.provinces.plural') }}</small>
+        </article>
+        <article class="card metric-card">
+          <i class="bi bi-diagram-2 text-success"></i>
+          <span>{{ rowsByTable.zones_sante.length }}</span>
+          <small>{{ t('health.levels.zones.plural') }}</small>
+        </article>
+        <article class="card metric-card">
+          <i class="bi bi-bounding-box text-warning"></i>
+          <span>{{ rowsByTable.aires_sante.length }}</span>
+          <small>{{ t('health.levels.aires.plural') }}</small>
+        </article>
+        <article class="card metric-card">
+          <i class="bi bi-hospital text-info"></i>
+          <span>{{ rowsByTable.ess.length }}</span>
+          <small>{{ t('health.levels.ess.plural') }}</small>
+        </article>
+      </section>
 
-    <section class="evaluation-kpis mb-3">
-      <article class="card metric-card">
-        <i class="bi bi-geo-alt text-primary"></i>
-        <span>{{ lignes.length }}</span>
-        <small>{{ config.titre }}</small>
-      </article>
-      <article class="card metric-card">
-        <i class="bi bi-funnel text-success"></i>
-        <span>{{ lignesFiltrees.length }}</span>
-        <small>{{ filtreActif || search ? 'Apr&egrave;s filtre' : 'Enregistrements' }}</small>
-      </article>
-      <article v-if="config.enfant" class="card metric-card">
-        <i class="bi bi-diagram-3 text-warning"></i>
-        <span>{{ enfants.length }}</span>
-        <small>{{ config.enfant.libelle }}</small>
-      </article>
-    </section>
-
-    <section v-if="config.parents.length" class="card mb-3">
-      <div class="card-body">
-        <div class="reference-threat-panel">
-          <div v-for="parent in config.parents" :key="parent.champ">
-            <label class="form-label" :for="'filter' + parent.champ">{{ parent.label }}</label>
-            <select :id="'filter' + parent.champ" class="form-select" :value="filtres[parent.champ]"
-              @change="changerFiltre(parent.champ, $event.target.value)">
-              <option value="">Toutes</option>
-              <option v-for="option in optionsFiltre(parent)" :key="option.id" :value="option.id">
-                {{ option.lib }}
-              </option>
-            </select>
-          </div>
-          <div class="entity-card">
-            <strong>{{ lignesFiltrees.length }}</strong>
-            <small>{{ config.titre }} retenues</small>
-          </div>
-          <button v-if="filtreActif" class="btn btn-sm btn-light align-self-end" type="button" @click="reinitialiserFiltres">
-            <i class="bi bi-x-circle"></i>
-            Tout afficher
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-body">
-        <div class="users-toolbar">
-          <div class="section-title mb-0">
-            <i class="bi bi-list-ul"></i>
-            <h3>{{ config.titre }} <small class="text-secondary">({{ lignesFiltrees.length }})</small></h3>
-          </div>
-          <div class="input-group users-search">
-            <span class="input-group-text"><i class="bi bi-search"></i></span>
-            <input v-model="search" class="form-control" type="search" placeholder="Rechercher"
-              :aria-label="'Rechercher : ' + config.titre">
-          </div>
-        </div>
-
-        <div class="table-responsive">
-          <table class="table align-middle mb-0">
-            <thead>
-              <tr>
-                <th>{{ config.court }}</th>
-                <th v-for="parent in config.parents" :key="parent.champ">{{ parent.label }}</th>
-                <th v-if="config.nature">Nature</th>
-                <th v-if="config.enfant" class="text-end">{{ config.enfant.libelle }}</th>
-                <th class="text-end">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="lignesAffichees.length === 0">
-                <td :colspan="2 + config.parents.length + (config.nature ? 1 : 0) + (config.enfant ? 1 : 0)"
-                  class="text-center text-secondary">
-                  {{ chargement ? 'Chargement des données…' : 'Aucune entrée trouvée.' }}
-                </td>
-              </tr>
-              <tr v-for="row in lignesAffichees" :key="row.id">
-                <td><strong>{{ row.lib }}</strong></td>
-                <td v-for="parent in config.parents" :key="parent.champ">
-                  {{ libelleDe(parent.source, row[parent.champ]) }}
-                </td>
-                <td v-if="config.nature">
-                  <span v-if="row.nature">{{ row.nature }}</span>
-                  <span v-else class="text-secondary fst-italic">Non renseign&eacute;e</span>
-                </td>
-                <td v-if="config.enfant" class="text-end">{{ enfantsDe(row.id) }}</td>
-                <td class="text-end">
-                  <button v-if="store.can('sanitaire.edit')" class="btn btn-sm btn-light table-action" type="button"
-                    title="Modifier" @click="openEdition(row)"><i class="bi bi-pencil"></i></button>
-                  <button v-if="store.can('sanitaire.delete')" class="btn btn-sm btn-light table-action text-danger"
-                    type="button" title="Supprimer" @click="supprimer(row)"><i class="bi bi-trash"></i></button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div v-if="restantes > 0" class="text-center mt-3">
-          <button class="btn btn-light btn-sm" type="button" @click="limite += TRANCHE">
-            Afficher plus ({{ restantes }} restantes)
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <div v-if="formOpen" class="modal fade show d-block" tabindex="-1" role="dialog" style="z-index: 1050"
-      @click.self="formOpen = false">
-      <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-          <form @submit.prevent="enregistrer">
-            <div class="modal-header">
-              <h5 class="modal-title">{{ formIsNew ? config.nouveau : 'Modifier : ' + config.court }}</h5>
-              <button type="button" class="btn-close" aria-label="Fermer" @click="formOpen = false"></button>
+      <section class="card mb-3">
+        <div class="card-body">
+          <div class="referential-toolbar">
+            <div class="axis-toggle btn-group" role="group" :aria-label="t('nav.pyramideSanitaire')">
+              <button
+                v-for="type in TYPES"
+                :key="type"
+                class="btn"
+                :class="activeType === type ? 'btn-primary' : 'btn-outline-primary'"
+                type="button"
+                @click="setActiveType(type)"
+              >
+                {{ typeLabels[type] }}
+              </button>
             </div>
-            <div class="modal-body">
-              <div class="mb-3">
-                <label class="form-label" :for="'sante' + config.table">{{ config.court }}</label>
-                <input :id="'sante' + config.table" v-model="form.lib" class="form-control" type="text" required>
-              </div>
-              <div v-if="config.nature" class="mb-3">
-                <label class="form-label" for="santeNature">Nature</label>
-                <input id="santeNature" v-model="form.nature" class="form-control" type="text" list="santeNatures">
-                <datalist id="santeNatures">
-                  <option v-for="nature in natures" :key="nature" :value="nature"></option>
-                </datalist>
-              </div>
-              <div v-for="parent in config.parents" :key="parent.champ" class="mb-3">
-                <label class="form-label" :for="'sante' + parent.champ">{{ parent.label }}</label>
-                <select :id="'sante' + parent.champ" class="form-select" :value="form[parent.champ]"
-                  @change="changerRattachement(parent, $event.target.value)" required>
-                  <option value="" disabled>S&eacute;lectionner</option>
-                  <option v-for="option in optionsForm(parent)" :key="option.id" :value="option.id">
-                    {{ option.lib }}
-                  </option>
-                </select>
-              </div>
+            <div class="input-group users-search referential-search">
+              <span class="input-group-text"><i class="bi bi-search"></i></span>
+              <input
+                v-model="search"
+                class="form-control"
+                type="search"
+                :placeholder="t('common.search')"
+                :aria-label="t('health.searchAria', { title: t(config.titreKey) })"
+              >
+            </div>
+          </div>
+        </div>
+      </section>
 
-              <div v-if="formError" class="alert alert-danger py-2 mb-0">{{ formError }}</div>
+      <section v-if="config.parents.length" class="card mb-3">
+        <div class="card-body">
+          <div class="reference-threat-panel">
+            <div v-for="parent in config.parents" :key="parent.champ">
+              <label class="form-label" :for="'filter_' + parent.champ">{{ t(parent.labelKey) }}</label>
+              <select
+                :id="'filter_' + parent.champ"
+                class="form-select"
+                :value="filtres[parent.champ]"
+                @change="changerFiltre(parent.champ, $event.target.value)"
+              >
+                <option value="">{{ t('health.all') }}</option>
+                <option v-for="option in optionsFiltre(parent)" :key="option.id" :value="option.id">
+                  {{ option.lib }}
+                </option>
+              </select>
             </div>
-            <div class="modal-footer">
-              <button type="button" class="btn btn-light" @click="formOpen = false">Annuler</button>
-              <button type="submit" class="btn btn-primary">Enregistrer</button>
+            <div class="entity-card">
+              <strong>{{ lignesFiltrees.length }}</strong>
+              <small>{{ t('health.retained', { title: t(config.titreKey) }) }}</small>
             </div>
-          </form>
+            <div v-if="config.enfant" class="entity-card">
+              <strong>{{ totalEnfantsFiltres }}</strong>
+              <small>{{ t(config.enfant.labelKey) }}</small>
+            </div>
+            <button v-if="filtreActif" class="btn btn-sm btn-light align-self-end" type="button" @click="reinitialiserFiltres">
+              <i class="bi bi-x-circle"></i>
+              {{ t('health.showAll') }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-body">
+          <div class="section-title justify-content-between">
+            <span>
+              <i class="bi bi-list-check"></i>
+              <h3>{{ t(config.titreKey) }} <small class="text-secondary">({{ lignesFiltrees.length }})</small></h3>
+            </span>
+            <button v-if="store.can('sanitaire.create')" class="btn btn-sm btn-primary" type="button" @click="openAjout">
+              <i class="bi bi-plus-lg"></i>
+              {{ t(config.nouveauKey) }}
+            </button>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>{{ t(config.courtKey) }}</th>
+                  <th v-for="parent in config.parents" :key="parent.champ">{{ t(parent.labelKey) }}</th>
+                  <th v-if="config.nature">{{ t('common.nature') }}</th>
+                  <th v-if="config.enfant" class="text-end">{{ t(config.enfant.labelKey) }}</th>
+                  <th class="text-end">{{ t('common.actions') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="lignesAffichees.length === 0">
+                  <td
+                    :colspan="2 + config.parents.length + (config.nature ? 1 : 0) + (config.enfant ? 1 : 0)"
+                    class="text-center text-secondary"
+                  >
+                    {{ chargement ? t('health.loading') : t('health.empty') }}
+                  </td>
+                </tr>
+                <tr v-for="row in lignesAffichees" :key="row.id">
+                  <td><strong>{{ row.lib }}</strong></td>
+                  <td v-for="parent in config.parents" :key="parent.champ">
+                    {{ libelleDe(parent.source, row[parent.champ]) }}
+                  </td>
+                  <td v-if="config.nature">
+                    <span v-if="row.nature">{{ row.nature }}</span>
+                    <span v-else class="text-secondary fst-italic">{{ t('common.notProvided') }}</span>
+                  </td>
+                  <td v-if="config.enfant" class="text-end">
+                    <button class="btn btn-sm btn-light" type="button" @click="ouvrirEnfants(row)">
+                      {{ enfantsDe(row.id) }}
+                    </button>
+                  </td>
+                  <td class="text-end">
+                    <button
+                      v-if="store.can('sanitaire.edit')"
+                      class="btn btn-sm btn-light table-action"
+                      type="button"
+                      :title="t('common.edit')"
+                      @click="openEdition(row)"
+                    >
+                      <i class="bi bi-pencil"></i>
+                    </button>
+                    <button
+                      v-if="store.can('sanitaire.delete')"
+                      class="btn btn-sm btn-light table-action text-danger"
+                      type="button"
+                      :title="t('common.delete')"
+                      @click="supprimer(row)"
+                    >
+                      <i class="bi bi-trash"></i>
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="restantes > 0" class="text-center mt-3">
+            <button class="btn btn-light btn-sm" type="button" @click="limite += TRANCHE">
+              {{ t('health.showMore', { count: restantes }) }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div
+        v-if="formOpen"
+        class="modal fade show d-block"
+        tabindex="-1"
+        role="dialog"
+        style="z-index: 1050"
+        @click.self="formOpen = false"
+      >
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <form @submit.prevent="enregistrer">
+              <div class="modal-header">
+                <h5 class="modal-title">{{ formIsNew ? t(config.nouveauKey) : t('health.editTitle', { label: t(config.courtKey) }) }}</h5>
+                <button type="button" class="btn-close" :aria-label="t('common.close')" @click="formOpen = false"></button>
+              </div>
+              <div class="modal-body">
+                <div class="mb-3">
+                  <label class="form-label" :for="'sante' + config.table">{{ t(config.courtKey) }}</label>
+                  <input :id="'sante' + config.table" v-model="form.lib" class="form-control" type="text" required>
+                </div>
+                <div v-if="config.nature" class="mb-3">
+                  <label class="form-label" for="santeNature">{{ t('common.nature') }}</label>
+                  <input id="santeNature" v-model="form.nature" class="form-control" type="text" list="santeNatures">
+                  <datalist id="santeNatures">
+                    <option v-for="nature in natures" :key="nature" :value="nature"></option>
+                  </datalist>
+                </div>
+                <div v-for="parent in config.parents" :key="parent.champ" class="mb-3">
+                  <label class="form-label" :for="'sante' + parent.champ">{{ t(parent.labelKey) }}</label>
+                  <select
+                    :id="'sante' + parent.champ"
+                    class="form-select"
+                    :value="form[parent.champ]"
+                    required
+                    @change="changerRattachement(parent, $event.target.value)"
+                  >
+                    <option value="" disabled>{{ t('health.select') }}</option>
+                    <option v-for="option in optionsForm(parent)" :key="option.id" :value="option.id">
+                      {{ option.lib }}
+                    </option>
+                  </select>
+                </div>
+
+                <div v-if="formError" class="alert alert-danger py-2 mb-0">{{ formError }}</div>
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-light" @click="formOpen = false">{{ t('common.cancel') }}</button>
+                <button type="submit" class="btn btn-primary">{{ t('common.save') }}</button>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
     </div>
-  </section>
+  </main>
 </template>
